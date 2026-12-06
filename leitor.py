@@ -1,0 +1,366 @@
+"""
+ROBÔ 2 — LEITOR E SEPARADOR DE FOTOS
+Lê as fotos que o Robô 1 baixou e separa por EMPRESA (e conta, quando dá):
+  jt-marcelene  -> J&T com anotação em VERMELHO
+  jt-reinaldo   -> J&T com anotação só em AZUL
+  jt            -> é J&T, mas não deu pra saber a conta (fica "sem nome")
+  imile         -> iMile
+  conferir      -> não deu pra saber nem a empresa
+Também gera "resultado.csv" (abre no Excel) com o código de cada pacote.
+
+Uso:  python leitor.py              (fica ligado e separa cada foto nova sozinho)
+      python leitor.py 2026-12-05   (processa outro dia uma vez)
+"""
+import sys, os, re, json, csv, shutil, datetime, time
+import cv2
+import numpy as np
+
+try:
+    import zxingcpp  # leitor de código de barras
+except ImportError:
+    zxingcpp = None
+    print("⚠️  zxing-cpp não instalado: rode  pip install zxing-cpp  (a leitura fica bem pior sem ele)")
+
+# Leitor de TEXTO (opcional). Se o Tesseract estiver instalado, o robô também
+# lê as letras da etiqueta: acha "J&T", "iMile" e o número impresso embaixo das barras.
+try:
+    import pytesseract
+    for _p in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "tesseract", "tesseract.exe"),  # cópia dentro da pasta do robô
+               r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+               r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+               os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Programs\Tesseract-OCR\tesseract.exe")):
+        if os.path.exists(_p):
+            pytesseract.pytesseract.tesseract_cmd = _p
+            break
+    pytesseract.get_tesseract_version()
+    TEM_OCR = True
+except Exception:
+    TEM_OCR = False
+    print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
+
+PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
+VERSAO = 2  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+
+# ====== AJUSTES ======
+LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
+LIMITE_AZUL = 0.30      # % da etiqueta com tinta azul pra contar como "azul"
+# =====================
+
+# Padrões de código
+RE_JT = re.compile(r"^(888\d{12}|9998\d{11})$")     # J&T: 888... ou 9998... (15 dígitos)
+RE_IMILE = re.compile(r"^(332\d{10}|611\d{10})$")   # iMile: 332... ou 611... (13 dígitos)
+
+
+# ---------------------------------------------------------------- código de barras
+def _decodificar(v):
+    achados = set()
+    if zxingcpp:
+        try:
+            for r in zxingcpp.read_barcodes(v):
+                if r.text:
+                    achados.add(r.text.strip())
+        except Exception:
+            pass
+    else:
+        try:
+            ok, textos, _, _ = cv2.barcode.BarcodeDetector().detectAndDecodeWithType(v)
+            if ok:
+                achados.update(t.strip() for t in textos if t)
+        except Exception:
+            pass
+    return achados
+
+
+def _uteis(codigos):
+    nums = {re.sub(r"\D", "", c) for c in codigos}
+    return {c for c in nums if RE_JT.match(c) or RE_IMILE.match(c)}
+
+
+def _nitidez(g):
+    borrada = cv2.GaussianBlur(g, (0, 0), 3)
+    return cv2.addWeighted(g, 1.8, borrada, -0.8, 0)
+
+
+def _redimensionar(g, lado_alvo):
+    esc = lado_alvo / max(g.shape[:2])
+    if abs(esc - 1) < 0.05:
+        return g
+    return cv2.resize(g, None, fx=esc, fy=esc, interpolation=cv2.INTER_CUBIC if esc > 1 else cv2.INTER_AREA)
+
+
+def _girar(g, graus):
+    h, w = g.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), graus, 1.0)
+    cos, sen = abs(M[0, 0]), abs(M[0, 1])
+    nw, nh = int(h * sen + w * cos), int(h * cos + w * sen)
+    M[0, 2] += nw / 2 - w / 2
+    M[1, 2] += nh / 2 - h / 2
+    return cv2.warpAffine(g, M, (nw, nh), borderValue=255)
+
+
+def ler_codigos(img):
+    """Lê os códigos da foto. Começa rápido e vai apertando até achar um código útil."""
+    codigos = set()
+    cinza = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(cinza)
+
+    def tentar(v):
+        codigos.update(_decodificar(v))
+        return bool(_uteis(codigos))
+
+    # 1) rápido: foto inteira
+    for v in (img, clahe):
+        if tentar(v):
+            return codigos
+
+    # 2) foto inteira em vários tamanhos e com mais nitidez
+    for lado in (1200, 2000, 2800):
+        base = _redimensionar(clahe, lado)
+        for v in (base, _nitidez(base)):
+            if tentar(v):
+                return codigos
+
+    # 3) só a etiqueta, maior, nítida, preto-e-branco, girada
+    m = mascara_etiqueta(img).astype(np.uint8)
+    x, y, w, h = cv2.boundingRect(m)
+    recorte = clahe[y:y + h, x:x + w] if (w > 80 and h > 80) else clahe
+    for lado in (1600, 2400, 3200):
+        base = _redimensionar(recorte, lado)
+        nitida = _nitidez(base)
+        _, pb = cv2.threshold(nitida, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        adapt = cv2.adaptiveThreshold(nitida, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 41, 10)
+        for v in (base, nitida, pb, adapt):
+            if tentar(v):
+                return codigos
+        # etiqueta torta: gira um pouquinho pros dois lados
+        for graus in (-12, -6, 6, 12):
+            if tentar(_girar(nitida, graus)):
+                return codigos
+
+    # 4) etiqueta amassada: corta em pedaços e lê cada um ampliado
+    alvo = _nitidez(_redimensionar(recorte, 2400))
+    H, W = alvo.shape[:2]
+    for linhas, colunas in ((2, 1), (1, 2), (3, 1), (2, 2)):
+        ph, pw = H // linhas, W // colunas
+        for i in range(linhas):
+            for j in range(colunas):
+                y0, x0 = max(0, i * ph - ph // 4), max(0, j * pw - pw // 4)
+                pedaco = alvo[y0:min(H, (i + 1) * ph + ph // 4), x0:min(W, (j + 1) * pw + pw // 4)]
+                if tentar(_redimensionar(pedaco, 1800)):
+                    return codigos
+    return codigos
+
+
+# ---------------------------------------------------------------- texto (OCR)
+TROCAS = str.maketrans({"O": "0", "o": "0", "D": "0", "I": "1", "l": "1", "|": "1", "S": "5", "B": "8", "Z": "2"})
+
+
+def ler_texto(img):
+    """Lê as letras da etiqueta (só se o Tesseract estiver instalado)."""
+    if not TEM_OCR:
+        return ""
+    m = mascara_etiqueta(img).astype(np.uint8)
+    x, y, w, h = cv2.boundingRect(m)
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    if w > 80 and h > 80:
+        g = g[y:y + h, x:x + w]
+    g = _redimensionar(g, 2200)
+    texto = ""
+    for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+        v = g if giro is None else cv2.rotate(g, giro)
+        try:
+            texto += "\n" + pytesseract.image_to_string(v, config="--psm 11")
+        except Exception:
+            pass
+        if empresa_pelo_texto(texto) and codigos_pelo_texto(texto):
+            break
+    return texto
+
+
+def empresa_pelo_texto(texto):
+    t = texto.lower()
+    # Tudo que não é iMile é J&T (Shein, Temu, TikTok, Mercado Livre, Gocase...).
+    # "711-00" é a rota impressa em toda etiqueta J&T ("PA 711-00 004").
+    jt = len(re.findall(r"j\s*[&8]\s*t|express|jetsl|jethub|shein|temu|tiktok|gocase|711\s*[-,.]?\s*0\s*0", t))
+    im = len(re.findall(r"i\s*mile|imile\.com|paai|pa4|paa\s*-?\s*103", t))
+    if jt > im:
+        return "jt"
+    if im > jt:
+        return "imile"
+    return ""
+
+
+def codigos_pelo_texto(texto):
+    achados = set()
+    for linha in texto.splitlines():
+        s = re.sub(r"[\s.\-]", "", linha).translate(TROCAS)
+        for c in re.findall(r"\d{13,15}", s):
+            if RE_JT.match(c) or RE_IMILE.match(c):
+                achados.add(c)
+    return sorted(achados)
+
+
+# ---------------------------------------------------------------- cor da caneta
+def mascara_etiqueta(img):
+    """Acha a área branca da etiqueta (pra ignorar mão, chão, saco)."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    branco = ((hsv[..., 1] < 60) & (hsv[..., 2] > 150)).astype(np.uint8) * 255
+    branco = cv2.morphologyEx(branco, cv2.MORPH_CLOSE, np.ones((25, 25), np.uint8))
+    contornos, _ = cv2.findContours(branco, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contornos:
+        return np.ones(img.shape[:2], bool)
+    maior = max(contornos, key=cv2.contourArea)
+    m = np.zeros(branco.shape, np.uint8)
+    cv2.drawContours(m, [maior], -1, 255, -1)
+    m = cv2.erode(m, np.ones((15, 15), np.uint8))
+    return m > 0
+
+
+def cores_da_caneta(img):
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, s, v = cv2.split(hsv)
+    m = mascara_etiqueta(img)
+    area = max(m.sum(), 1)
+    vermelho = (((h < 10) | (h > 165)) & (s > 110) & (v > 100) & m).sum() / area * 100
+    azul = ((h > 100) & (h < 140) & (s > 70) & (v > 40) & m).sum() / area * 100
+    return vermelho, azul
+
+
+# ---------------------------------------------------------------- decisão
+def classificar(arquivo):
+    img = cv2.imread(arquivo)
+    if img is None:
+        return dict(destino="conferir", motivo="foto não abriu", codigo="", codigos="", origem="", vermelho=0, azul=0)
+
+    codigos = ler_codigos(img)
+    uteis = _uteis(codigos)
+    jt = sorted(c for c in uteis if RE_JT.match(c))
+    imile = sorted(c for c in uteis if RE_IMILE.match(c))
+    vermelho, azul = cores_da_caneta(img)
+    base = dict(codigos=" | ".join(sorted(codigos)), vermelho=round(vermelho, 2), azul=round(azul, 2))
+
+    empresa, codigo, origem = "", "", ""
+    if jt:
+        empresa, codigo, origem = "jt", jt[-1], "barras"
+    elif imile:
+        empresa, codigo, origem = "imile", imile[0], "barras"
+    else:
+        # barras não leram: tenta pelas letras da etiqueta
+        texto = ler_texto(img)
+        if texto:
+            pelo_texto = codigos_pelo_texto(texto)
+            jt_t = [c for c in pelo_texto if RE_JT.match(c)]
+            im_t = [c for c in pelo_texto if RE_IMILE.match(c)]
+            empresa = empresa_pelo_texto(texto) or ("jt" if jt_t else "imile" if im_t else "")
+            candidatos = jt_t if empresa == "jt" else im_t if empresa == "imile" else []
+            if len(candidatos) == 1:
+                codigo, origem = candidatos[0], "texto"
+
+    aviso = " — código lido pelas letras, confira" if origem == "texto" else ""
+    if not codigo and empresa:
+        aviso = " — código não lido, digite à mão"
+
+    if empresa == "imile":
+        return dict(base, destino="imile", motivo="iMile" + aviso, codigo=codigo, origem=origem)
+    if empresa == "jt":
+        if vermelho >= LIMITE_VERMELHO:
+            return dict(base, destino="jt-marcelene", motivo="J&T + vermelho" + aviso, codigo=codigo, origem=origem)
+        if azul >= LIMITE_AZUL:
+            return dict(base, destino="jt-reinaldo", motivo="J&T + azul" + aviso, codigo=codigo, origem=origem)
+        return dict(base, destino="jt", motivo="J&T, conta não identificada" + aviso, codigo=codigo, origem=origem)
+
+    if vermelho >= LIMITE_VERMELHO:
+        dica = "tem vermelho: iMile ou J&T Marcelene"
+    elif azul >= LIMITE_AZUL:
+        dica = "só azul: provavelmente J&T Reinaldo"
+    else:
+        dica = "sem cor clara"
+    return dict(base, destino="conferir", motivo=f"empresa não identificada ({dica})", codigo="", origem="")
+
+
+# ---------------------------------------------------------------- pastas
+def processar_pessoa(pasta_pessoa):
+    entrada = os.path.join(pasta_pessoa, "entrada")
+    if not os.path.isdir(entrada):
+        return
+    arq_feitos = os.path.join(pasta_pessoa, "leitor.json")
+    feitos = json.load(open(arq_feitos, encoding="utf-8")) if os.path.exists(arq_feitos) else {}
+
+    fotos = sorted(f for f in os.listdir(entrada) if f.lower().endswith(".jpg"))
+    agora = time.time()
+
+    def precisa_ler(f):
+        if agora - os.path.getmtime(os.path.join(entrada, f)) <= 3:
+            return False  # o Robô 1 pode estar terminando de salvar
+        r = feitos.get(f)
+        if r is None:
+            return True
+        # tenta de novo o que não foi bem lido numa versão antiga do robô
+        return r.get("versao", 1) < VERSAO and (r["destino"] == "conferir" or not r.get("codigo"))
+
+    novas = [f for f in fotos if precisa_ler(f)]
+    if not novas:
+        return
+    print(f"\n📂 {os.path.basename(pasta_pessoa)}: {len(novas)} fotos para ler")
+
+    ja_vistos = {r["codigo"]: n for n, r in feitos.items() if r.get("codigo") and n not in novas}
+    for nome in novas:
+        antigo = feitos.get(nome)
+        if antigo:  # apaga a cópia antiga antes de ler de novo
+            try:
+                os.remove(os.path.join(pasta_pessoa, antigo["destino"], antigo.get("salvo_como", nome)))
+            except OSError:
+                pass
+
+        r = classificar(os.path.join(entrada, nome))
+        if r["codigo"] and r["codigo"] in ja_vistos:
+            r["motivo"] += f" | REPETIDO (mesmo pacote da {ja_vistos[r['codigo']]})"
+        elif r["codigo"]:
+            ja_vistos[r["codigo"]] = nome
+
+        destino = os.path.join(pasta_pessoa, r["destino"])
+        os.makedirs(destino, exist_ok=True)
+        num = nome.split("_")[0]
+        novo_nome = f"{num}_{r['codigo']}.jpg" if r["codigo"] else nome
+        shutil.copy2(os.path.join(entrada, nome), os.path.join(destino, novo_nome))
+        feitos[nome] = dict(r, arquivo=nome, salvo_como=novo_nome, versao=VERSAO)
+        icone = "✅" if r["destino"] != "conferir" and r["codigo"] else "🟡" if r["destino"] != "conferir" else "❓"
+        print(f"  {icone} {nome} -> {r['destino']:13} {r['codigo']:16} ({r['motivo']})")
+        json.dump(feitos, open(arq_feitos, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+
+    with open(os.path.join(pasta_pessoa, "resultado.csv"), "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["foto", "destino", "codigo", "origem_do_codigo", "motivo", "vermelho_%", "azul_%", "todos_os_codigos_lidos"])
+        for nome in sorted(feitos):
+            r = feitos[nome]
+            w.writerow([nome, r["destino"], r["codigo"], r.get("origem", ""), r["motivo"], r["vermelho"], r["azul"], r["codigos"]])
+
+
+def rodar_uma_vez(dia):
+    pasta_dia = os.path.join(PASTA_FOTOS, dia)
+    if not os.path.isdir(pasta_dia):
+        return False
+    for pessoa in sorted(os.listdir(pasta_dia)):
+        p = os.path.join(pasta_dia, pessoa)
+        if os.path.isdir(p):
+            processar_pessoa(p)
+    return True
+
+
+def main():
+    if len(sys.argv) > 1:
+        if not rodar_uma_vez(sys.argv[1]):
+            print(f"❌ Não achei fotos do dia {sys.argv[1]}.")
+        return
+    print("🤖 Leitor ligado. Separando as fotos novas a cada 15 segundos.")
+    print("   Para parar, aperte Ctrl + C.")
+    while True:
+        try:
+            rodar_uma_vez(datetime.date.today().isoformat())
+        except Exception as e:
+            print("⚠️ ", e)
+        time.sleep(15)
+
+
+if __name__ == "__main__":
+    main()

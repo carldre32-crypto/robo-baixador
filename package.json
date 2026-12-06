@@ -1,0 +1,13 @@
+{
+  "name": "robo-baixador",
+  "version": "1.0.0",
+  "description": "Baixa as fotos de entrega do dia de uma conversa do WhatsApp",
+  "main": "baixador.js",
+  "scripts": {
+    "start": "node baixador.js"
+  },
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "^1.26.0"
+  }
+}

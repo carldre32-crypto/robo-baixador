@@ -1,0 +1,199 @@
+// ROBÔ 1 — BAIXADOR DE FOTOS DO WHATSAPP (várias pessoas)
+// Ao abrir: baixa TODAS as fotos de hoje de cada conversa da lista.
+// Depois continua ligado e baixa cada foto nova que chegar.
+// Cada pessoa tem sua pasta e sua própria numeração (0001, 0002...).
+
+const { Client, LocalAuth } = require('whatsapp-web.js');
+const qrcode = require('qrcode-terminal');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+// FILA: uma foto de cada vez, em ordem (evita baixar a mesma foto 2x)
+let fila = Promise.resolve();
+function naFila(tarefa) {
+  fila = fila.then(tarefa).catch(e => console.log('⚠️ ', e.message));
+  return fila;
+}
+
+// ====== CONFIGURE AQUI ======
+// "conversa" = nome EXATO como aparece no WhatsApp
+// "pasta"    = nome da pasta onde as fotos dessa pessoa vão ficar
+// Para incluir mais alguém, copie uma linha e mude os nomes.
+const CONVERSAS = [
+  { conversa: 'Gabrielinha Princesinha Amorzinha', pasta: 'teste' },
+];
+const PASTA_BASE = path.join(__dirname, 'fotos');
+const LIMITE_MENSAGENS = 1500; // quantas mensagens olhar pra trás em cada conversa
+// ============================
+
+// Data no formato AAAA-MM-DD (cada dia ganha sua própria pasta)
+function dataDe(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+const hojeStr = () => dataDe(new Date());
+
+const pessoas = {}; // chave = id da conversa no WhatsApp
+function prepararPessoa(cfg, chatId) {
+  pessoas[chatId] = { cfg, dias: {} };
+  return pessoas[chatId];
+}
+
+// Pasta e registro de uma pessoa num dia (cria na primeira foto do dia)
+function estadoDoDia(p, dia) {
+  if (p.dias[dia]) return p.dias[dia];
+  const pastaPessoa = path.join(PASTA_BASE, dia, p.cfg.pasta);
+  const pastaEntrada = path.join(pastaPessoa, 'entrada');
+  fs.mkdirSync(pastaEntrada, { recursive: true });
+  const arqRegistro = path.join(pastaPessoa, 'registro.json');
+  const registro = fs.existsSync(arqRegistro)
+    ? JSON.parse(fs.readFileSync(arqRegistro, 'utf8'))
+    : { pessoa: p.cfg.conversa, proximo: 1, fotos: [] };
+  p.dias[dia] = {
+    pastaEntrada, arqRegistro, registro,
+    jaBaixadas: new Set(registro.fotos.map(f => f.id)),
+    hashes: new Set(registro.fotos.map(f => f.hash).filter(Boolean)),
+    midias: new Set(registro.fotos.map(f => f.midia).filter(Boolean)),
+  };
+  return p.dias[dia];
+}
+
+function limparNome(txt) {
+  return (txt || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-zA-Z0-9 ._-]/g, '')
+    .trim().replace(/\s+/g, '-')
+    .slice(0, 40);
+}
+
+async function baixar(p, msg) {
+  if (!msg.hasMedia || msg.type !== 'image') return;
+  // Só fotos de HOJE. A pasta é a do dia em que a foto foi enviada,
+  // então depois da meia-noite as fotos novas já vão para a pasta do dia novo.
+  const dia = dataDe(new Date(msg.timestamp * 1000));
+  if (dia !== hojeStr()) return;
+  const e = estadoDoDia(p, dia);
+
+  // usa só o código único da mensagem (o WhatsApp às vezes muda o resto do id)
+  const id = msg.id.id;
+  if (e.jaBaixadas.has(id)) return;
+
+  // Impressão digital do arquivo que o próprio WhatsApp dá para cada foto.
+  // A mesma foto aparece às vezes como 2 mensagens; com isso ela só baixa 1 vez.
+  const midia = (msg._data && msg._data.filehash) || msg.mediaKey || null;
+  if (midia && e.midias.has(midia)) { e.jaBaixadas.add(id); return; }
+
+  // Tenta baixar até 4 vezes (foto recém-chegada às vezes ainda não está pronta)
+  let media = null;
+  for (let t = 1; t <= 4 && !media; t++) {
+    try { media = await msg.downloadMedia(); } catch (err) { media = null; }
+    if (!media) await new Promise(r => setTimeout(r, 3000 * t));
+  }
+  if (!media) {
+    console.log(`⚠️  [${p.cfg.pasta}] foto das ${new Date(msg.timestamp * 1000).toLocaleTimeString()} não baixou, tento de novo na próxima varredura.`);
+    return;
+  }
+
+  // Evita foto repetida pelo conteúdo (mesmo que venha com outro id)
+  const hash = crypto.createHash('md5').update(media.data).digest('hex');
+  if (e.hashes.has(hash)) { e.jaBaixadas.add(id); return; }
+
+  const num = String(e.registro.proximo).padStart(4, '0');
+  const d = new Date(msg.timestamp * 1000);
+  const hora = `${String(d.getHours()).padStart(2, '0')}h${String(d.getMinutes()).padStart(2, '0')}`;
+  const legenda = limparNome(msg.body);
+  const nomeArq = `${num}_${hora}${legenda ? '_' + legenda : ''}.jpg`;
+
+  fs.writeFileSync(path.join(e.pastaEntrada, nomeArq), Buffer.from(media.data, 'base64'));
+
+  e.registro.fotos.push({ id, hash, midia, numero: num, hora, legenda: msg.body || '', arquivo: nomeArq });
+  e.registro.proximo++;
+  e.jaBaixadas.add(id);
+  e.hashes.add(hash);
+  if (midia) e.midias.add(midia);
+  fs.writeFileSync(e.arqRegistro, JSON.stringify(e.registro, null, 2));
+  console.log(`✅ [${dia}/${p.cfg.pasta}] ${nomeArq}`);
+}
+
+// Usa o Chrome ou o Edge que já estão instalados no PC (não precisa baixar outro)
+const NAVEGADORES = [
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+];
+const navegador = NAVEGADORES.find(p => fs.existsSync(p));
+if (navegador) console.log(`🌐 Usando: ${navegador}`);
+
+const client = new Client({
+  authStrategy: new LocalAuth(), // login fica salvo
+  puppeteer: {
+    ...(navegador ? { executablePath: navegador } : {}),
+    protocolTimeout: 600000, // espera até 10 min (WhatsApp com muitas conversas demora)
+  },
+});
+
+const esperar = ms => new Promise(r => setTimeout(r, ms));
+
+async function pegarConversas() {
+  for (let tentativa = 1; tentativa <= 3; tentativa++) {
+    try {
+      return await client.getChats();
+    } catch (e) {
+      console.log(`⏳ WhatsApp ainda carregando (tentativa ${tentativa}/3), esperando 30s...`);
+      await esperar(30000);
+    }
+  }
+  throw new Error('Não consegui carregar as conversas. Feche e rode npm start de novo.');
+}
+
+client.on('qr', qr => {
+  console.log('Escaneie este QR Code com o WhatsApp (Aparelhos conectados):');
+  qrcode.generate(qr, { small: true });
+});
+
+client.on('ready', async () => {
+  console.log('Conectado! Esperando o WhatsApp sincronizar (20s)...');
+  await esperar(20000);
+  console.log('Procurando as conversas...');
+  let chats;
+  try { chats = await pegarConversas(); }
+  catch (e) { return console.log('❌ ' + e.message); }
+
+  for (const cfg of CONVERSAS) {
+    const chat = chats.find(c => c.name === cfg.conversa);
+    if (!chat) {
+      console.log(`❌ Não achei a conversa "${cfg.conversa}". Confira o nome na lista do topo.`);
+      continue;
+    }
+    const p = prepararPessoa(cfg, chat.id._serialized);
+    p.chat = chat;
+    console.log(`📥 Baixando fotos de hoje de "${cfg.conversa}"...`);
+    await varrer(p, LIMITE_MENSAGENS);
+    console.log(`   ${estadoDoDia(p, hojeStr()).registro.fotos.length} fotos de hoje de "${cfg.conversa}".`);
+  }
+  console.log('Pronto! Aguardando fotos novas de todos...');
+
+  // A cada 20 segundos, confere as últimas mensagens e baixa as fotos novas
+  let varrendo = false;
+  setInterval(async () => {
+    if (varrendo) return;      // não começa outra varredura antes da anterior terminar
+    varrendo = true;
+    try { for (const p of Object.values(pessoas)) await varrer(p, 100); }
+    finally { varrendo = false; }
+  }, 20000);
+});
+
+// Olha as últimas mensagens da conversa e põe as fotos na fila, em ordem
+async function varrer(p, limite) {
+  let msgs;
+  try { msgs = await p.chat.fetchMessages({ limit: limite }); }
+  catch (e) { return console.log(`⚠️  [${p.cfg.pasta}] não consegui ler a conversa agora.`); }
+  msgs.sort((a, b) => a.timestamp - b.timestamp); // ordem de envio
+  for (const m of msgs) naFila(() => baixar(p, m));
+  return fila;
+}
+
+
+client.initialize();

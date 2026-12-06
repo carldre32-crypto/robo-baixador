@@ -1,0 +1,11 @@
+# fotos dos pacotes (têm nome e endereço de clientes)
+fotos/
+amostras/
+audios/
+teste/
+# sessão do WhatsApp — NUNCA subir (dá acesso à conta)
+.wwebjs_auth/
+.wwebjs_cache/
+node_modules/
+__pycache__/
+tesseract/
