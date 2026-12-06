@@ -20,6 +20,10 @@ function naFila(tarefa) {
 // "conversa" = nome EXATO como aparece no WhatsApp
 // "pasta"    = nome da pasta onde as fotos dessa pessoa vão ficar
 // Para incluir mais alguém, copie uma linha e mude os nomes.
+// Quer as fotos de várias pessoas JUNTAS numa pasta só? Use o mesmo "pasta" nelas:
+//   { conversa: 'Mãe', pasta: 'entregas' },
+//   { conversa: 'Pai', pasta: 'entregas' },
+// A numeração continua uma só (0001, 0002...) e o nome de quem mandou vai no nome da foto.
 let CONVERSAS = [
   { conversa: 'Gabrielinha Princesinha Amorzinha', pasta: 'teste' },
 ];
@@ -48,8 +52,13 @@ function prepararPessoa(cfg, chatId) {
 }
 
 // Pasta e registro de uma pessoa num dia (cria na primeira foto do dia)
+// Várias conversas podem usar a MESMA pasta (ex.: pai, mãe e tia na pasta "entregas").
+// Por isso o estado fica guardado por pasta+dia, compartilhado entre elas.
+const ESTADOS = {};
 function estadoDoDia(p, dia) {
   if (p.dias[dia]) return p.dias[dia];
+  const chave = `${dia}/${p.cfg.pasta}`;
+  if (ESTADOS[chave]) return (p.dias[dia] = ESTADOS[chave]);
   const pastaPessoa = path.join(PASTA_BASE, dia, p.cfg.pasta);
   const pastaEntrada = path.join(pastaPessoa, 'entrada');
   fs.mkdirSync(pastaEntrada, { recursive: true });
@@ -63,6 +72,7 @@ function estadoDoDia(p, dia) {
     hashes: new Set(registro.fotos.map(f => f.hash).filter(Boolean)),
     midias: new Set(registro.fotos.map(f => f.midia).filter(Boolean)),
   };
+  ESTADOS[chave] = p.dias[dia];
   return p.dias[dia];
 }
 
@@ -109,12 +119,14 @@ async function baixar(p, msg) {
   const num = String(e.registro.proximo).padStart(4, '0');
   const d = new Date(msg.timestamp * 1000);
   const hora = `${String(d.getHours()).padStart(2, '0')}h${String(d.getMinutes()).padStart(2, '0')}`;
-  const legenda = limparNome(msg.body);
+  // Se a pasta é dividida entre várias conversas, o nome de quem mandou entra no arquivo
+  const dividida = CONVERSAS.filter(c => c.pasta === p.cfg.pasta).length > 1;
+  const legenda = limparNome([dividida ? p.cfg.conversa : '', msg.body || ''].filter(Boolean).join(' - '));
   const nomeArq = `${num}_${hora}${legenda ? '_' + legenda : ''}.jpg`;
 
   fs.writeFileSync(path.join(e.pastaEntrada, nomeArq), Buffer.from(media.data, 'base64'));
 
-  e.registro.fotos.push({ id, hash, midia, numero: num, hora, legenda: msg.body || '', arquivo: nomeArq });
+  e.registro.fotos.push({ id, hash, midia, numero: num, hora, legenda: msg.body || '', de: p.cfg.conversa, arquivo: nomeArq });
   e.registro.proximo++;
   e.jaBaixadas.add(id);
   e.hashes.add(hash);
