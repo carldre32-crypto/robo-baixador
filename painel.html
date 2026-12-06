@@ -407,6 +407,7 @@ function desenharDetalhe() {
     <div class="foto">
       <img id="fotoGrande" src="${i.foto}" style="transform: ${transformFoto()}" class="${est.vista.z > 1 ? "ampliada" : ""}" alt="" draggable="false">
       <button class="girar" id="girar">⟳ Girar</button>
+      <button class="girar" id="reler" style="right:auto;left:12px" title="Pede pro robô analisar esta foto de novo">🔄 Ler de novo</button>
       <div class="zoomctl"><button id="zMenos" title="Diminuir (-)">－</button><span id="zNivel">${Math.round(est.vista.z * 100)}%</span><button id="zMais" title="Aumentar (+)">＋</button><button id="zReset" title="Tamanho normal (0)">↺</button></div>
     </div>
     <div class="painel">
@@ -537,7 +538,7 @@ document.addEventListener("click", e => {
 
 // ===================== Cliques e teclado =====================
 document.addEventListener("click", async e => {
-  const t = e.target.closest("[data-aba],[data-conta],[data-id],#baixar,#copiar,#ant,#prox,#girar,#fotoGrande,#mSalvar,#tema");
+  const t = e.target.closest("[data-aba],[data-conta],[data-id],#baixar,#copiar,#ant,#prox,#girar,#reler,#fotoGrande,#mSalvar,#tema");
   if (!t) return;
   if (t.id === "tema") { tema = tema === "escuro" ? "claro" : "escuro"; aplicarTema(tema); try { localStorage.setItem("painel-tema", tema); } catch (e) {} return; }
   if (t.dataset.aba) { est.aba = t.dataset.aba; est.sel = null; lembrar(); desenhar(); }
@@ -547,6 +548,13 @@ document.addEventListener("click", async e => {
   else if (t.id === "copiar") copiar();
   else if (t.id === "ant") mover(-1);
   else if (t.id === "prox") mover(1);
+  else if (t.id === "reler") {
+    const i = est.itens.find(x => x.id === est.sel); if (!i) return;
+    try {
+      await fetch("/api/reler", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dia: est.dia, pessoa: i.pessoa, arquivo: i.arquivo }) });
+      aviso("🔄 O robô vai ler esta foto de novo em até 15 s");
+    } catch (e) { aviso("⚠️ Painel desligado?"); }
+  }
   else if (t.id === "girar") { est.giro = (est.giro + 90) % 360; aplicarVista(); }
   else if (t.id === "mSalvar") {
     const i = est.itens.find(x => x.id === est.sel);

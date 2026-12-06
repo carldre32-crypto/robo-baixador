@@ -371,6 +371,9 @@ def processar_pessoa(pasta_pessoa):
         r = feitos.get(f)
         if r is None:
             return True
+        # a cópia separada foi apagada (pela pessoa ou pelo botão "Ler de novo" do painel): lê de novo
+        if not os.path.exists(os.path.join(pasta_pessoa, r["destino"], r.get("salvo_como", f))):
+            return True
         # tenta de novo o que não foi bem lido numa versão antiga do robô
         return r.get("versao", 1) < VERSAO and (r["destino"] == "conferir" or not r.get("codigo"))
 

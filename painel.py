@@ -174,6 +174,21 @@ class Painel(BaseHTTPRequestHandler):
         self.responder(404, {"erro": "não encontrado"})
 
     def do_POST(self):
+        if self.path == "/api/reler":
+            try:
+                d = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                partes = [d.get("dia", ""), d.get("pessoa", ""), d.get("arquivo", "")]
+                if not all(partes) or any(".." in x or "/" in x or "\\" in x for x in partes):
+                    return self.responder(400, {"erro": "pedido inválido"})
+                pasta = os.path.join(PASTA_FOTOS, partes[0], partes[1])
+                r = ler_json(os.path.join(pasta, "leitor.json")).get(partes[2])
+                if r:
+                    copia = os.path.join(pasta, r["destino"], r.get("salvo_como", partes[2]))
+                    if os.path.isfile(copia):
+                        os.remove(copia)  # o Robô 2 percebe que a cópia sumiu e lê a foto de novo
+                return self.responder(200, {"ok": True})
+            except Exception as e:
+                return self.responder(500, {"erro": str(e)})
         if self.path != "/api/marcar":
             return self.responder(404, {"erro": "não encontrado"})
         try:
