@@ -39,7 +39,7 @@ except Exception:
     print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 2  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 3  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -269,10 +269,12 @@ def classificar(arquivo):
             return dict(base, destino="jt-reinaldo", motivo="J&T + azul" + aviso, codigo=codigo, origem=origem)
         return dict(base, destino="jt", motivo="J&T, conta não identificada" + aviso, codigo=codigo, origem=origem)
 
+    # Caneta só azul = J&T Reinaldo (nas etiquetas da iMile a anotação é sempre vermelha)
+    if azul >= LIMITE_AZUL and vermelho < LIMITE_VERMELHO:
+        return dict(base, destino="jt-reinaldo", motivo="J&T pela caneta azul — código não lido, digite à mão",
+                    codigo="", origem="")
     if vermelho >= LIMITE_VERMELHO:
         dica = "tem vermelho: iMile ou J&T Marcelene"
-    elif azul >= LIMITE_AZUL:
-        dica = "só azul: provavelmente J&T Reinaldo"
     else:
         dica = "sem cor clara"
     return dict(base, destino="conferir", motivo=f"empresa não identificada ({dica})", codigo="", origem="")
