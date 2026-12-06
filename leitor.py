@@ -39,7 +39,7 @@ except Exception:
     print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 3  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 4  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -51,17 +51,41 @@ RE_JT = re.compile(r"^(888\d{12}|9998\d{11})$")     # J&T: 888... ou 9998... (15
 RE_IMILE = re.compile(r"^(332\d{10}|611\d{10})$")   # iMile: 332... ou 611... (13 dígitos)
 
 
+# Segundo leitor de barras (opcional): pyzbar. Às vezes lê o que o zxing não lê.
+try:
+    from pyzbar import pyzbar
+except Exception:
+    pyzbar = None
+
+_erros_avisados = set()
+
+
+def _avisar_erro(nome, e):
+    if nome not in _erros_avisados:
+        _erros_avisados.add(nome)
+        print(f"⚠️  erro no leitor {nome}: {type(e).__name__}: {e}")
+
+
 # ---------------------------------------------------------------- código de barras
 def _decodificar(v):
     achados = set()
+    if v.ndim == 3:
+        v = cv2.cvtColor(v, cv2.COLOR_BGR2GRAY)
+    v = np.ascontiguousarray(v, dtype=np.uint8)
     if zxingcpp:
         try:
             for r in zxingcpp.read_barcodes(v):
                 if r.text:
                     achados.add(r.text.strip())
-        except Exception:
-            pass
-    else:
+        except Exception as e:
+            _avisar_erro("zxing", e)
+    if pyzbar and not _uteis(achados):
+        try:
+            for r in pyzbar.decode(v):
+                achados.add(r.data.decode("utf-8", "ignore").strip())
+        except Exception as e:
+            _avisar_erro("pyzbar", e)
+    if not zxingcpp and not pyzbar:
         try:
             ok, textos, _, _ = cv2.barcode.BarcodeDetector().detectAndDecodeWithType(v)
             if ok:
@@ -69,6 +93,33 @@ def _decodificar(v):
         except Exception:
             pass
     return achados
+
+
+def _code128_teste(texto="888002898990379"):
+    """Desenha um código de barras de teste (Code128-B) pra conferir se o leitor funciona."""
+    P = ["212222","222122","222221","121223","121322","131222","122213","122312","132212","221213","221312","231212","112232","122132","122231","113222","123122","123221","223211","221132","221231","213212","223112","312131","311222","321122","321221","312212","322112","322211","212123","212321","232121","111323","131123","131321","112313","132113","132311","211313","231113","231311","112133","112331","132131","113123","113321","133121","313121","211331","231131","213113","213311","213131","311123","311321","331121","312113","312311","332111","314111","221411","431111","111224","111422","121124","121421","141122","141221","112214","112412","122114","122411","142112","142211","241211","221114","413111","241112","134111","111242","121142","121241","114212","124112","124211","411212","421112","421211","212141","214121","412121","111143","111341","131141","114113","114311","411113","411311","113141","114131","311141","411131","211412","211214","211232","2331112"]
+    vals = [104] + [ord(c) - 32 for c in texto]
+    vals.append((vals[0] + sum(v * (i + 1) for i, v in enumerate(vals[1:]))) % 103)
+    vals.append(106)
+    modulos = "".join(P[v] for v in vals)
+    larg = 3
+    linha = []
+    preto = True
+    for m in modulos:
+        linha += [0 if preto else 255] * int(m) * larg
+        preto = not preto
+    linha = [255] * 40 + linha + [255] * 40
+    return np.tile(np.array(linha, np.uint8), (120, 1))
+
+
+def testar_leitor():
+    leitores = [n for n, m in (("zxing", zxingcpp), ("pyzbar", pyzbar)) if m]
+    lidos = _decodificar(_code128_teste())
+    if "888002898990379" in lidos:
+        print(f"✅ Leitor de código de barras funcionando ({' + '.join(leitores)})")
+    else:
+        print(f"❌ O leitor de código de barras NÃO está funcionando ({' + '.join(leitores) or 'nenhum'}).")
+        print("   Rode o INSTALAR.bat de novo. Se continuar, mande um print desta janela.")
 
 
 def _uteis(codigos):
@@ -173,7 +224,20 @@ def ler_texto(img):
         except Exception:
             pass
         if empresa_pelo_texto(texto) and codigos_pelo_texto(texto):
-            break
+            return texto
+    # 2ª tentativa: foto inteira ampliada, lendo linha por linha (pega o número
+    # impresso embaixo/acima das barras quando a etiqueta é pequena na foto)
+    g2 = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    g2 = _redimensionar(g2, max(2400, max(g2.shape[:2]) * 2) if max(g2.shape[:2]) < 1600 else max(g2.shape[:2]))
+    for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+        v = g2 if giro is None else cv2.rotate(g2, giro)
+        for cfg in ("--psm 6", "--psm 6 -c tessedit_char_whitelist=0123456789"):
+            try:
+                texto += "\n" + pytesseract.image_to_string(v, config=cfg)
+            except Exception:
+                pass
+            if codigos_pelo_texto(texto):
+                return texto
     return texto
 
 
@@ -354,6 +418,8 @@ def main():
         if not rodar_uma_vez(sys.argv[1]):
             print(f"❌ Não achei fotos do dia {sys.argv[1]}.")
         return
+    testar_leitor()
+    print("✅ Leitura de texto (Tesseract) ligada" if TEM_OCR else "ℹ️  Leitura de texto desligada")
     print("🤖 Leitor ligado. Separando as fotos novas a cada 15 segundos.")
     print("   Para parar, aperte Ctrl + C.")
     while True:
