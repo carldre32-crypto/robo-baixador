@@ -45,6 +45,7 @@ set "PATH=%PATH%;%LOCALAPPDATA%\Programs\Python\Python312;%LOCALAPPDATA%\Program
 echo Instalando pacotes do Python...
 python -m pip install -r requirements.txt
 echo Instalando pacotes do Node...
+set PUPPETEER_SKIP_DOWNLOAD=true
 call npm install
 
 echo.
