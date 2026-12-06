@@ -81,7 +81,8 @@ def _decodificar(v):
             _avisar_erro("zxing", e)
     if pyzbar and not _uteis(achados):
         try:
-            for r in pyzbar.decode(v):
+            # só Code128 (o das etiquetas); evita os avisos "pdf417.c Assertion" do zbar
+            for r in pyzbar.decode(v, symbols=[pyzbar.ZBarSymbol.CODE128]):
                 achados.add(r.data.decode("utf-8", "ignore").strip())
         except Exception as e:
             _avisar_erro("pyzbar", e)
