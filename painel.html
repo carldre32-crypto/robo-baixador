@@ -78,8 +78,12 @@
 
   .detalhe { display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
   .foto { background: var(--foto); display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; position: relative; }
-  .foto img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; transition: transform .2s; }
-  .foto img.zoom { transform: scale(2); cursor: zoom-out; }
+  .foto img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; transition: transform .15s; user-select: none; -webkit-user-drag: none; }
+  .foto img.ampliada { cursor: grab; }
+  .foto img.arrastando { cursor: grabbing; transition: none; }
+  .foto .zoomctl { position: absolute; bottom: 12px; right: 12px; display: flex; gap: 6px; }
+  .foto .zoomctl button, .foto .girar { background: var(--superficie); border: 1px solid var(--borda); border-radius: 10px; padding: 6px 12px; cursor: pointer; box-shadow: var(--sombra); font-weight: 600; }
+  .foto .zoomctl span { background: var(--superficie); border: 1px solid var(--borda); border-radius: 10px; padding: 6px 10px; font-size: 12px; color: var(--suave); min-width: 52px; text-align: center; }
   .foto .girar { position: absolute; top: 12px; right: 12px; background: var(--superficie); border: 1px solid var(--borda); border-radius: 10px; padding: 6px 12px; cursor: pointer; box-shadow: var(--sombra); }
   .painel { padding: 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; border-left: 1px solid var(--borda); }
   .titulo { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--suave); }
@@ -210,7 +214,7 @@ const ABAS = [
 ];
 const est = {
   busca: "", achados: null,
-  dia: null, itens: [], aba: "jt", conta: "todas", mostrarFeitos: false, sel: null, giro: 0,
+  dia: null, itens: [], aba: "jt", conta: "todas", mostrarFeitos: false, sel: null, giro: 0, vista: { z: 1, x: 0, y: 0 },
 };
 try { const s = JSON.parse(localStorage.getItem("painel") || "{}"); Object.assign(est, { aba: s.aba || "jt", conta: s.conta || "todas", mostrarFeitos: !!s.mostrarFeitos }); } catch (e) {}
 function lembrar() { try { localStorage.setItem("painel", JSON.stringify({ aba: est.aba, conta: est.conta, mostrarFeitos: est.mostrarFeitos })); } catch (e) {} }
@@ -401,8 +405,9 @@ function desenharDetalhe() {
     </div>` : "";
   $("detalhe").innerHTML = `
     <div class="foto">
-      <img id="fotoGrande" src="${i.foto}" style="transform: rotate(${est.giro}deg)" alt="">
+      <img id="fotoGrande" src="${i.foto}" style="transform: ${transformFoto()}" class="${est.vista.z > 1 ? "ampliada" : ""}" alt="" draggable="false">
       <button class="girar" id="girar">⟳ Girar</button>
+      <div class="zoomctl"><button id="zMenos" title="Diminuir (-)">－</button><span id="zNivel">${Math.round(est.vista.z * 100)}%</span><button id="zMais" title="Aumentar (+)">＋</button><button id="zReset" title="Tamanho normal (0)">↺</button></div>
     </div>
     <div class="painel">
       <div class="titulo">
@@ -429,7 +434,7 @@ function desenharDetalhe() {
       ${i.repetido ? `<div class="nota alerta">⚠️ Mesmo pacote de outra foto já lida. Confira para não dar baixa duas vezes.</div>` : ""}
       ${manual}
       <div class="nota">🤖 ${i.motivo}</div>
-      <div class="atalhos"><b>Enter</b> marca e vai pra próxima · <b>↑ ↓</b> navega · <b>C</b> copia · clique na foto para zoom</div>
+      <div class="atalhos"><b>Enter</b> marca e vai pra próxima · <b>↑ ↓</b> navega · <b>C</b> copia · roda do mouse = zoom · arraste para mover · <b>+ − 0</b></div>
     </div>`;
   if ($("mDestino") && i.empresa !== "conferir") {
     $("mDestino").value = i.empresa === "jt" ? (i.conta ? "jt-" + i.conta.toLowerCase() : "jt") : i.empresa;
@@ -448,7 +453,7 @@ function mover(passo) {
   if (!vis.length) return;
   let k = vis.findIndex(i => i.id === est.sel);
   k = Math.max(0, Math.min(vis.length - 1, (k < 0 ? 0 : k + passo)));
-  est.sel = vis[k].id; est.giro = 0;
+  est.sel = vis[k].id; est.giro = 0; est.vista = { z: 1, x: 0, y: 0 };
   desenhar();
 }
 
@@ -465,7 +470,7 @@ async function alternarBaixa() {
     const resto = vis.filter(x => x.id !== i.id);
     est.sel = resto.length ? resto[Math.min(k, resto.length - 1)].id : null;
   } else if (novo) { const p = vis[k + 1]; if (p) est.sel = p.id; }
-  est.giro = 0;
+  est.giro = 0; est.vista = { z: 1, x: 0, y: 0 };
   desenhar();
 }
 
@@ -475,6 +480,61 @@ function copiar() {
   navigator.clipboard.writeText(i.codigo).then(() => aviso("📋 Código copiado: " + i.codigo), () => aviso("Não consegui copiar"));
 }
 
+// ===================== Zoom da foto =====================
+// Roda do mouse = zoom no ponto do mouse · arrastar = mover · clique = 2,5x / volta · duplo clique = volta
+function transformFoto() { const v = est.vista; return `translate(${v.x}px, ${v.y}px) scale(${v.z}) rotate(${est.giro}deg)`; }
+function aplicarVista() {
+  const img = $("fotoGrande"); if (!img) return;
+  img.style.transform = transformFoto();
+  img.classList.toggle("ampliada", est.vista.z > 1);
+  if ($("zNivel")) $("zNivel").textContent = Math.round(est.vista.z * 100) + "%";
+}
+function zoomEm(novoZ, cx, cy) {
+  // cx, cy = ponto (relativo ao centro da área da foto) que deve ficar parado
+  const v = est.vista;
+  novoZ = Math.max(1, Math.min(8, novoZ));
+  if (novoZ === 1) { est.vista = { z: 1, x: 0, y: 0 }; return aplicarVista(); }
+  const k = novoZ / v.z;
+  v.x = cx - (cx - v.x) * k; v.y = cy - (cy - v.y) * k; v.z = novoZ;
+  aplicarVista();
+}
+function pontoNaFoto(e) {
+  const area = document.querySelector(".foto").getBoundingClientRect();
+  return [e.clientX - area.left - area.width / 2, e.clientY - area.top - area.height / 2];
+}
+document.addEventListener("wheel", e => {
+  if (!e.target.closest(".foto")) return;
+  e.preventDefault();
+  const [cx, cy] = pontoNaFoto(e);
+  zoomEm(est.vista.z * (e.deltaY < 0 ? 1.25 : 0.8), cx, cy);
+}, { passive: false });
+let arraste = null;
+document.addEventListener("pointerdown", e => {
+  if (e.target.id !== "fotoGrande" || e.button !== 0) return;
+  arraste = { x: e.clientX, y: e.clientY, vx: est.vista.x, vy: est.vista.y, moveu: false };
+});
+document.addEventListener("pointermove", e => {
+  if (!arraste) return;
+  const dx = e.clientX - arraste.x, dy = e.clientY - arraste.y;
+  if (!arraste.moveu && Math.hypot(dx, dy) < 4) return;
+  arraste.moveu = true;
+  if (est.vista.z > 1) { est.vista.x = arraste.vx + dx; est.vista.y = arraste.vy + dy; $("fotoGrande").classList.add("arrastando"); aplicarVista(); }
+});
+document.addEventListener("pointerup", e => {
+  if (!arraste) return;
+  const a = arraste; arraste = null;
+  const img = $("fotoGrande"); if (img) img.classList.remove("arrastando");
+  if (!a.moveu && e.target.id === "fotoGrande") {
+    const [cx, cy] = pontoNaFoto(e);
+    zoomEm(est.vista.z > 1 ? 1 : 2.5, cx, cy);
+  }
+});
+document.addEventListener("click", e => {
+  if (e.target.id === "zMais") zoomEm(est.vista.z * 1.5, 0, 0);
+  else if (e.target.id === "zMenos") zoomEm(est.vista.z / 1.5, 0, 0);
+  else if (e.target.id === "zReset") zoomEm(1, 0, 0);
+});
+
 // ===================== Cliques e teclado =====================
 document.addEventListener("click", async e => {
   const t = e.target.closest("[data-aba],[data-conta],[data-id],#baixar,#copiar,#ant,#prox,#girar,#fotoGrande,#mSalvar,#tema");
@@ -482,13 +542,12 @@ document.addEventListener("click", async e => {
   if (t.id === "tema") { tema = tema === "escuro" ? "claro" : "escuro"; aplicarTema(tema); try { localStorage.setItem("painel-tema", tema); } catch (e) {} return; }
   if (t.dataset.aba) { est.aba = t.dataset.aba; est.sel = null; lembrar(); desenhar(); }
   else if (t.dataset.conta) { est.conta = t.dataset.conta; est.sel = null; lembrar(); desenhar(); }
-  else if (t.dataset.id) { est.sel = t.dataset.id; est.giro = 0; desenhar(); }
+  else if (t.dataset.id) { est.sel = t.dataset.id; est.giro = 0; est.vista = { z: 1, x: 0, y: 0 }; desenhar(); }
   else if (t.id === "baixar") alternarBaixa();
   else if (t.id === "copiar") copiar();
   else if (t.id === "ant") mover(-1);
   else if (t.id === "prox") mover(1);
-  else if (t.id === "girar") { est.giro = (est.giro + 90) % 360; $("fotoGrande").style.transform = `rotate(${est.giro}deg)`; }
-  else if (t.id === "fotoGrande") t.classList.toggle("zoom");
+  else if (t.id === "girar") { est.giro = (est.giro + 90) % 360; aplicarVista(); }
   else if (t.id === "mSalvar") {
     const i = est.itens.find(x => x.id === est.sel);
     const codigo = $("mCodigo").value.replace(/\s/g, "");
@@ -534,6 +593,9 @@ document.addEventListener("keydown", e => {
   else if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); mover(1); }
   else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); mover(-1); }
   else if (e.key.toLowerCase() === "c") copiar();
+  else if (e.key === "+" || e.key === "=") zoomEm(est.vista.z * 1.5, 0, 0);
+  else if (e.key === "-") zoomEm(est.vista.z / 1.5, 0, 0);
+  else if (e.key === "0") zoomEm(1, 0, 0);
 });
 
 // ===================== Início =====================
