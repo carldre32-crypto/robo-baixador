@@ -39,7 +39,7 @@ except Exception:
     print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 5  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 6  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -200,6 +200,13 @@ def ler_codigos(img):
                 pedaco = alvo[y0:min(H, (i + 1) * ph + ph // 4), x0:min(W, (j + 1) * pw + pw // 4)]
                 if tentar(_redimensionar(pedaco, 1800)):
                     return codigos
+
+    # 5) etiqueta torta em qualquer ângulo: amplia 2x e vai girando de 10 em 10 graus
+    ampliada = cv2.resize(recorte, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    for graus in range(10, 180, 10):
+        v = _girar(ampliada, graus)
+        if tentar(v) or tentar(cv2.GaussianBlur(v, (3, 3), 0)):
+            return codigos
     return codigos
 
 
