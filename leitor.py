@@ -39,7 +39,7 @@ except Exception:
     print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 7  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 8  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -353,6 +353,10 @@ def classificar(arquivo):
     # (só se o texto da foto parece mesmo de etiqueta; senão uma parede/céu azul viraria "J&T")
     if azul >= LIMITE_AZUL and vermelho < LIMITE_VERMELHO and parece_etiqueta(texto):
         return dict(base, destino="jt-reinaldo", motivo="J&T pela caneta azul — código não lido, digite à mão",
+                    codigo="", origem="")
+    # nada de etiqueta (sem código, sem palavras de etiqueta): provável fachada/casa/parede
+    if TEM_OCR and not codigos and texto and not parece_etiqueta(texto):
+        return dict(base, destino="fachada", motivo="sem etiqueta — provável foto da fachada/local",
                     codigo="", origem="")
     if vermelho >= LIMITE_VERMELHO:
         dica = "tem vermelho: iMile ou J&T Marcelene"

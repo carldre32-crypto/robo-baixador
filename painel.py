@@ -19,6 +19,7 @@ EMPRESA = {
     "jt": ("jt", ""),
     "imile": ("imile", ""),
     "conferir": ("conferir", ""),
+    "fachada": ("fachada", ""),
 }
 
 

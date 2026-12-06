@@ -113,6 +113,10 @@
   .aviso.mostra { opacity: 1; transform: translate(-50%, 0); }
   ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: var(--borda); border-radius: 10px; border: 3px solid var(--superficie); }
   @media (max-width: 1150px) { .detalhe { grid-template-columns: 1fr; grid-template-rows: 42vh auto; } .painel { border-left: 0; border-top: 1px solid var(--borda); } .corpo { grid-template-columns: 290px 1fr; } }
+  .viz { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
+  .viz .rotulo { width: 100%; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--suave); }
+  .viz img { height: 120px; border-radius: 10px; border: 1px solid var(--borda); cursor: pointer; }
+  .viz img:hover { border-color: var(--conferir); }
   .busca { position: relative; flex: 1; max-width: 420px; }
   .busca input { width: 100%; padding-left: 36px; padding-right: 34px; }
   .busca .lupa { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 14px; opacity: .7; pointer-events: none; }
@@ -211,7 +215,26 @@ const ABAS = [
   { id: "jt", nome: "J&T", cor: "var(--jt)" },
   { id: "imile", nome: "iMile", cor: "var(--imile)" },
   { id: "conferir", nome: "Conferir", cor: "var(--conferir)" },
+  { id: "fachada", nome: "Fachadas", cor: "var(--suave)" },
 ];
+
+// Fotos vizinhas (mesma pessoa, até 10 min de diferença, até 2 fotos de distância):
+// a fachada costuma vir logo antes/depois da etiqueta do mesmo pacote.
+function minutos(h) { const m = /(\d+)h(\d+)/.exec(h || ""); return m ? +m[1] * 60 + +m[2] : null; }
+function vizinhas(i) {
+  const k = est.itens.indexOf(i); if (k < 0) return [];
+  const querFachada = i.empresa !== "fachada";
+  const t0 = minutos(i.hora), out = [];
+  for (let d = -2; d <= 2; d++) {
+    const j = est.itens[k + d];
+    if (!j || d === 0 || j.pessoa !== i.pessoa) continue;
+    if ((j.empresa === "fachada") !== querFachada) continue;
+    const t1 = minutos(j.hora);
+    if (t0 !== null && t1 !== null && Math.abs(t1 - t0) > 10) continue;
+    out.push(j);
+  }
+  return out;
+}
 const est = {
   busca: "", achados: null,
   dia: null, itens: [], aba: "jt", conta: "todas", mostrarFeitos: false, sel: null, giro: 0, vista: { z: 1, x: 0, y: 0 },
@@ -384,9 +407,9 @@ function desenharDetalhe() {
   if (assinatura === est.assinatura) return;
   est.assinatura = assinatura;
   if (!i) { $("detalhe").innerHTML = `<div class="vazio" style="grid-column:1/-1;align-self:center"><span class="grande">🖼️</span>Selecione uma foto na lista.</div>`; return; }
-  const empresaNome = i.empresa === "jt" ? "J&T" + (i.conta ? " · " + i.conta : " · sem nome") : i.empresa === "imile" ? "iMile" : "Conferir";
+  const empresaNome = i.empresa === "fachada" ? "Fachada / sem etiqueta" : i.empresa === "jt" ? "J&T" + (i.conta ? " · " + i.conta : " · sem nome") : i.empresa === "imile" ? "iMile" : "Conferir";
   const precisaManual = i.empresa === "conferir" || i.manual || !i.codigo || i.pelo_texto || (i.empresa === "jt" && !i.conta);
-  const tituloManual = i.empresa === "conferir" ? "O robô não reconheceu a empresa. Corrija aqui:"
+  const tituloManual = i.empresa === "fachada" ? "Se isto for uma etiqueta, corrija aqui:" : i.empresa === "conferir" ? "O robô não reconheceu a empresa. Corrija aqui:"
     : !i.codigo ? "O robô não conseguiu ler o código. Digite aqui:"
     : i.pelo_texto ? "Código lido pelas letras da etiqueta. Confira ou corrija:"
     : (i.empresa === "jt" && !i.conta) ? "Conta não identificada. Escolha se quiser:" : "Corrigido à mão";
@@ -397,6 +420,7 @@ function desenharDetalhe() {
       <select id="mDestino">
         <option value="">Escolha a empresa / conta…</option>
         <option value="jt">J&T · sem nome</option>
+        <option value="fachada">Fachada / sem etiqueta</option>
         <option value="jt-reinaldo">J&T · Reinaldo (azul)</option>
         <option value="jt-marcelene">J&T · Marcelene (vermelho)</option>
         <option value="imile">iMile</option>
@@ -431,6 +455,7 @@ function desenharDetalhe() {
         <button class="b nav" id="ant">← Anterior</button>
         <button class="b nav" id="prox">Próxima →</button>
       </div>
+      ${vizinhas(i).length ? `<div class="viz"><div class="rotulo">${i.empresa === "fachada" ? "Pacote ao lado" : "Fachada ao lado"}</div>${vizinhas(i).map(v => `<img src="${v.foto}" data-viz="${v.id}" title="#${v.numero} ${v.hora}" alt="">`).join("")}</div>` : ""}
       ${i.pelo_texto ? `<div class="nota alerta">🔎 O código de barras estava ilegível e o robô leu os números impressos. Pode ter um dígito errado — confira com a foto.</div>` : ""}
       ${i.repetido ? `<div class="nota alerta">⚠️ Mesmo pacote de outra foto já lida. Confira para não dar baixa duas vezes.</div>` : ""}
       ${manual}
@@ -568,6 +593,8 @@ document.addEventListener("input", e => { if (e.target.id === "busca") digitouBu
 document.addEventListener("click", e => {
   const a = e.target.closest("[data-achado]"); if (a) previaAchado(+a.dataset.achado);
   const b = e.target.closest("[data-abrir]"); if (b) abrirAchado(+b.dataset.abrir);
+  const vz = e.target.closest("[data-viz]");
+  if (vz) { const j = est.itens.find(x => x.id === vz.dataset.viz); if (j) { est.aba = j.empresa; est.conta = "todas"; est.sel = j.id; est.vista = { z: 1, x: 0, y: 0 }; est.giro = 0; desenhar(); } }
   if (e.target.id === "sairSemCodigo") { est.semCodigo = false; desenhar(); }
   if (e.target.closest("[data-aba]") && est.semCodigo) { est.semCodigo = false; desenhar(); }
   if (e.target.id === "limparBusca") { $("busca").value = ""; digitouBusca(""); }
