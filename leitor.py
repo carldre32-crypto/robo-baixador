@@ -39,7 +39,7 @@ except Exception:
     print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 4  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 5  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -218,7 +218,7 @@ def ler_texto(img):
         g = g[y:y + h, x:x + w]
     g = _redimensionar(g, 2200)
     texto = ""
-    for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+    for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
         v = g if giro is None else cv2.rotate(g, giro)
         try:
             texto += "\n" + pytesseract.image_to_string(v, config="--psm 11")
@@ -230,7 +230,7 @@ def ler_texto(img):
     # impresso embaixo/acima das barras quando a etiqueta é pequena na foto)
     g2 = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     g2 = _redimensionar(g2, max(2400, max(g2.shape[:2]) * 2) if max(g2.shape[:2]) < 1600 else max(g2.shape[:2]))
-    for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+    for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
         v = g2 if giro is None else cv2.rotate(g2, giro)
         for cfg in ("--psm 6", "--psm 6 -c tessedit_char_whitelist=0123456789"):
             try:
