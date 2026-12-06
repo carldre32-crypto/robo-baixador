@@ -196,9 +196,20 @@ client.on('ready', async () => {
   catch (e) { return console.log('❌ ' + e.message); }
 
   for (const cfg of CONVERSAS) {
-    const chat = chats.find(c => c.name === cfg.conversa);
+    const norm = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    // 1º nome exato; 2º ignorando maiúsculas, acentos e espaços a mais
+    const chat = chats.find(c => c.name === cfg.conversa) || chats.find(c => norm(c.name) === norm(cfg.conversa));
     if (!chat) {
-      console.log(`❌ Não achei a conversa "${cfg.conversa}". Confira o nome na lista do topo.`);
+      console.log(`❌ Não achei a conversa "${cfg.conversa}". (o WhatsApp devolveu ${chats.length} conversas)`);
+      const palavras = norm(cfg.conversa).split(' ').filter(w => w.length > 2);
+      const parecidas = chats.filter(c => palavras.some(w => norm(c.name).includes(w))).slice(0, 10);
+      if (parecidas.length) {
+        console.log('   Conversas com nome parecido (copie o nome EXATO daqui):');
+        parecidas.forEach(c => console.log(`     "${c.name}"`));
+      } else {
+        console.log('   Nenhuma com nome parecido. Primeiras conversas encontradas:');
+        chats.slice(0, 10).forEach(c => console.log(`     "${c.name}"`));
+      }
       continue;
     }
     const p = prepararPessoa(cfg, chat.id._serialized);
