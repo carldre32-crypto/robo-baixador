@@ -39,7 +39,7 @@ except Exception:
     print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 6  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 7  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -301,6 +301,11 @@ def cores_da_caneta(img):
 
 
 # ---------------------------------------------------------------- decisão
+def parece_etiqueta(texto):
+    t = (texto or "").lower()
+    return bool(re.search(r"destinat|remet|receiver|sender|\bcep\b|order|\d{9,}|711", t))
+
+
 def classificar(arquivo):
     img = cv2.imread(arquivo)
     if img is None:
@@ -314,6 +319,7 @@ def classificar(arquivo):
     base = dict(codigos=" | ".join(sorted(codigos)), vermelho=round(vermelho, 2), azul=round(azul, 2))
 
     empresa, codigo, origem = "", "", ""
+    texto = ""
     if jt:
         empresa, codigo, origem = "jt", jt[-1], "barras"
     elif imile:
@@ -344,7 +350,8 @@ def classificar(arquivo):
         return dict(base, destino="jt", motivo="J&T, conta não identificada" + aviso, codigo=codigo, origem=origem)
 
     # Caneta só azul = J&T Reinaldo (nas etiquetas da iMile a anotação é sempre vermelha)
-    if azul >= LIMITE_AZUL and vermelho < LIMITE_VERMELHO:
+    # (só se o texto da foto parece mesmo de etiqueta; senão uma parede/céu azul viraria "J&T")
+    if azul >= LIMITE_AZUL and vermelho < LIMITE_VERMELHO and parece_etiqueta(texto):
         return dict(base, destino="jt-reinaldo", motivo="J&T pela caneta azul — código não lido, digite à mão",
                     codigo="", origem="")
     if vermelho >= LIMITE_VERMELHO:
