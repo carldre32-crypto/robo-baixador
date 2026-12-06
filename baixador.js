@@ -169,6 +169,19 @@ async function pegarConversas() {
   throw new Error('Não consegui carregar as conversas. Feche e rode npm start de novo.');
 }
 
+// Se o WhatsApp desconectar, o robô fecha e o "INICIAR ROBOS.bat" abre ele de novo em 10 s.
+// Se a sessão continuar válida ele reconecta sozinho; se ela tiver sido desconectada
+// pelo celular, aparece um QR Code novo nesta janela.
+client.on('disconnected', async motivo => {
+  console.log(`\n🔌 WhatsApp desconectou (${motivo}). Reiniciando o robô...`);
+  try { await client.destroy(); } catch (e) {}
+  process.exit(1);
+});
+client.on('auth_failure', () => {
+  console.log('\n🔌 O login do WhatsApp falhou. Reiniciando para gerar um QR Code novo...');
+  process.exit(1);
+});
+
 client.on('qr', qr => {
   console.log('Escaneie este QR Code com o WhatsApp (Aparelhos conectados):');
   qrcode.generate(qr, { small: true });
