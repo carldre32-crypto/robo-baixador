@@ -131,7 +131,7 @@
   <select id="dia" class="controle"></select>
   <div class="busca">
     <span class="lupa">🔍</span>
-    <input id="busca" class="controle" placeholder="Achar pacote: código ou últimos números" autocomplete="off" inputmode="search">
+    <input id="busca" class="controle" placeholder="Achar pacote: qualquer pedaço do código (#15 = foto 15)" autocomplete="off" inputmode="search">
     <span class="atalho">/</span>
   </div>
   <div class="progresso"><span id="resumo"></span><div class="barra"><i id="barra" style="width:0"></i></div></div>
@@ -263,7 +263,7 @@ function digitouBusca(v) {
     const q = est.busca;
     try {
       const r = await (await fetch("/api/buscar?q=" + encodeURIComponent(q))).json();
-      if (q === est.busca) { est.achados = r; desenharBusca(); }
+      if (q === est.busca) { est.achados = r.itens; est.totalAchados = r.total; desenharBusca(); }
     } catch (e) { aviso("⚠️ Painel desligado?"); }
   }, 250);
 }
@@ -273,15 +273,17 @@ function nomeLocal(i) {
 function realcar(cod, q) {
   const d = q.replace(/\D/g, "");
   if (!cod || !d) return cod || "sem código";
+  if (est.busca.trim().startsWith("#")) return cod || "sem código";
   const k = cod.lastIndexOf(d);
   return k < 0 ? cod : cod.slice(0, k) + `<mark>${d}</mark>` + cod.slice(k + d.length);
 }
 function desenharBusca() {
   const r = est.achados || [];
   const d = est.busca.replace(/\D/g, "");
-  const curto = /^[\d\s.#-]+$/.test(est.busca) ? d.length < 3 : est.busca.length < 2;
+  const curto = /^[\d\s.#-]+$/.test(est.busca) ? d.length < 1 : est.busca.length < 2;
+  const total = est.totalAchados || r.length;
   const semCod = est.itens.filter(i => !i.codigo && i.empresa !== "lendo").length;
-  $("filtros").innerHTML = `<span class="busca-titulo">${curto ? "Digite pelo menos 3 números" : r.length ? `${r.length} ${r.length === 1 ? "foto encontrada" : "fotos encontradas"}` : "Nada encontrado"}</span>
+  $("filtros").innerHTML = `<span class="busca-titulo">${curto ? "Digite um número" : r.length ? `${total} ${total === 1 ? "foto encontrada" : "fotos encontradas"}${total > r.length ? ` (mostrando ${r.length})` : ""}` : "Nada encontrado"}</span>
     <button class="chip" id="limparBusca">✕ Fechar busca</button>`;
   $("lista").innerHTML = r.length ? r.map((i, k) => `
     <div class="item achado ${k === 0 ? "sel" : ""}" data-achado="${k}">
@@ -293,7 +295,7 @@ function desenharBusca() {
         <div class="l2 mono">${realcar(i.codigo, est.busca)}${i.codigo && !i.codigo.includes(d) && d ? ` <small>(outro código na foto)</small>` : ""}</div>
         <div class="l3">${i.pessoa}${i.legenda ? " · " + i.legenda : ""} · ${i.dia === est.dia ? "este dia" : i.dia.split("-").reverse().join("/")}</div>
       </div>
-    </div>`).join("") : `<div class="vazio"><span class="grande">🔎</span>${curto ? "Pode ser só o final do código, ex.: <b>0318</b>" :
+    </div>`).join("") : `<div class="vazio"><span class="grande">🔎</span>${curto ? "Pode ser qualquer pedaço do código, ex.: <b>0318</b>" :
       `Nenhuma foto com esse código.${semCod ? `<br><br>Há <b>${semCod}</b> ${semCod === 1 ? "foto" : "fotos"} deste dia em que o robô não leu o código — pode estar entre elas.<br><button class="chip" id="verSemCodigo">Ver fotos sem código</button>` : ""}`}</div>`;
   if (r.length) previaAchado(0);
   else $("detalhe").innerHTML = `<div class="vazio"><span class="grande">📦</span>Clique numa foto encontrada para abrir.</div>`;

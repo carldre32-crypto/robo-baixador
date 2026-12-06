@@ -22,6 +22,9 @@ EMPRESA = {
 }
 
 
+CODIGO_PACOTE = re.compile(r"^(888\d{12}|9998\d{11}|332\d{10}|611\d{10})$")
+
+
 def ler_json(caminho):
     try:
         with open(caminho, encoding="utf-8") as f:
@@ -66,7 +69,9 @@ def dados_do_dia(dia):
                 "conta": conta,
                 "dia": dia,
                 "codigo": m.get("codigo") or (r.get("codigo", "") if r else ""),
-                "outros": [c for c in (r.get("codigos", []) if r else []) if isinstance(c, str)],
+                # outros códigos de pacote lidos na mesma foto (só os que têm cara de J&T ou iMile)
+                "outros": [c for c in (r.get("codigos", []) if r else [])
+                           if isinstance(c, str) and CODIGO_PACOTE.match(c)],
                 "motivo": r.get("motivo", "") if r else "ainda não lida pelo Robô 2",
                 "repetido": bool(r and "REPETIDO" in r.get("motivo", "")),
                 "pelo_texto": bool(r and r.get("origem") == "texto" and not m.get("codigo")),
@@ -78,35 +83,37 @@ def dados_do_dia(dia):
 
 
 def buscar(texto):
-    """Procura uma foto pelo código (inteiro ou só um pedaço, ex.: os últimos números),
-    pelo número da foto, pelo nome de quem mandou ou pela legenda — em TODOS os dias."""
+    """Procura fotos pelo código: qualquer pedaço dele, a partir de 1 número
+    (ex.: "0" mostra todos que têm 0; "01" só os que têm 0 e 1 seguidos).
+    "#15" procura pelo número da foto. Letras procuram no nome de quem mandou / legenda.
+    Procura em TODOS os dias."""
     texto = texto.strip().lower()
+    por_numero_foto = texto.startswith("#")
     digitos = re.sub(r"\D", "", texto)
     so_numero = bool(digitos) and not re.sub(r"[\d\s.\-#]", "", texto)
-    if (so_numero and len(digitos) < 3) or (not so_numero and len(texto) < 2):
-        return []
+    if not texto or (not so_numero and len(texto) < 2):
+        return {"total": 0, "itens": []}
     achados = []
     for dia in dias_disponiveis():
         for i in dados_do_dia(dia):
             nota = 0
-            if so_numero:
-                codigos = [i["codigo"]] + i["outros"]
+            if por_numero_foto and so_numero:
+                if i["numero"].lstrip("0") == digitos.lstrip("0"):
+                    nota = 4
+            elif so_numero:
+                codigos = [c for c in [i["codigo"]] + i["outros"] if c]
                 if digitos in codigos:
                     nota = 4
-                elif any(c.endswith(digitos) for c in codigos if c):
+                elif any(c.endswith(digitos) for c in codigos):
                     nota = 3
-                elif any(digitos in c for c in codigos if c):
+                elif any(digitos in c for c in codigos):
                     nota = 2
-                elif len(digitos) <= 4 and i["numero"].lstrip("0") == digitos.lstrip("0"):
-                    nota = 1
             elif texto in (i["pessoa"] + " " + i["legenda"]).lower():
                 nota = 1
             if nota:
                 achados.append((nota, i))
-            if len(achados) >= 400:
-                break
     achados.sort(key=lambda a: -a[0])  # mesma nota: dia mais novo primeiro (ordem já vem assim)
-    return [dict(i, nota=n) for n, i in achados[:60]]
+    return {"total": len(achados), "itens": [dict(i, nota=n) for n, i in achados[:300]]}
 
 
 def salvar_marca(dia, pessoa, arquivo, mudancas):
