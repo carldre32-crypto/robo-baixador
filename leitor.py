@@ -202,11 +202,13 @@ def ler_codigos(img):
                     return codigos
 
     # 5) etiqueta torta em qualquer ângulo: amplia 2x e vai girando de 10 em 10 graus
-    ampliada = cv2.resize(recorte, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    for graus in range(10, 180, 10):
-        v = _girar(ampliada, graus)
-        if tentar(v) or tentar(cv2.GaussianBlur(v, (3, 3), 0)):
-            return codigos
+    recorte_cinza = cinza[y:y + h, x:x + w] if (w > 80 and h > 80) else cinza
+    for escala, passo in ((2, 10), (3, 15)):
+        ampliada = cv2.resize(recorte_cinza, None, fx=escala, fy=escala, interpolation=cv2.INTER_CUBIC)
+        for graus in range(0, 180, passo):
+            v = _girar(ampliada, graus)
+            if tentar(v) or tentar(cv2.GaussianBlur(v, (3, 3), 0)):
+                return codigos
     return codigos
 
 
