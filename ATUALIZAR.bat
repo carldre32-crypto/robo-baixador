@@ -23,6 +23,7 @@ git reset --hard origin/main
 echo.
 echo Atualizando pacotes...
 python -m pip install -q -r requirements.txt
+set PUPPETEER_SKIP_DOWNLOAD=true
 call npm install --silent
 echo.
 echo Pronto! Fotos, marcacoes, login do WhatsApp e conversas.json foram mantidos.
