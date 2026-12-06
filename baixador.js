@@ -36,6 +36,7 @@ try {
   if (fs.existsSync(arq)) { CONVERSAS = JSON.parse(fs.readFileSync(arq, 'utf8')); console.log('📋 Conversas lidas do conversas.json'); }
 } catch (e) { console.log('⚠️  conversas.json com erro, usando a lista do baixador.js:', e.message); }
 const PASTA_BASE = path.join(__dirname, 'fotos');
+const REVARRER_DIA_MIN = 10;   // a cada quantos minutos confere o dia inteiro de novo
 const LIMITE_MENSAGENS = 1500; // quantas mensagens olhar pra trás em cada conversa
 // ============================
 
@@ -197,10 +198,26 @@ client.on('ready', async () => {
 
   // A cada 20 segundos, confere as últimas mensagens e baixa as fotos novas
   let varrendo = false;
+  let ultimaCompleta = Date.now();
   setInterval(async () => {
     if (varrendo) return;      // não começa outra varredura antes da anterior terminar
     varrendo = true;
-    try { for (const p of Object.values(pessoas)) await varrer(p, 100); }
+    try {
+      // de 10 em 10 minutos relê o DIA INTEIRO de cada conversa, pra garantir que nada ficou pra trás
+      const completa = Date.now() - ultimaCompleta > REVARRER_DIA_MIN * 60000;
+      if (completa) console.log('🔁 Conferindo de novo todas as fotos de hoje...');
+      let antes = 0, depois = 0;
+      for (const p of Object.values(pessoas)) {
+        const e = estadoDoDia(p, hojeStr());
+        antes += e.registro.fotos.length;
+        await varrer(p, completa ? LIMITE_MENSAGENS : 100);
+        depois += estadoDoDia(p, hojeStr()).registro.fotos.length;
+      }
+      if (completa) {
+        ultimaCompleta = Date.now();
+        console.log(depois > antes ? `🔁 Achei ${depois - antes} foto(s) que tinham ficado pra trás.` : '🔁 Tudo certo, nenhuma foto ficou pra trás.');
+      }
+    }
     finally { varrendo = false; }
   }, 20000);
 });
