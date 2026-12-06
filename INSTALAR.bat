@@ -13,6 +13,12 @@ if errorlevel 1 (
   winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements
 ) else ( echo [ok] Python ja instalado )
 
+where git >nul 2>nul
+if errorlevel 1 (
+  echo Instalando Git...
+  winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
+) else ( echo [ok] Git ja instalado )
+
 where node >nul 2>nul
 if errorlevel 1 (
   echo Instalando Node.js...

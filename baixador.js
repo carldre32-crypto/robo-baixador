@@ -20,9 +20,17 @@ function naFila(tarefa) {
 // "conversa" = nome EXATO como aparece no WhatsApp
 // "pasta"    = nome da pasta onde as fotos dessa pessoa vão ficar
 // Para incluir mais alguém, copie uma linha e mude os nomes.
-const CONVERSAS = [
+let CONVERSAS = [
   { conversa: 'Gabrielinha Princesinha Amorzinha', pasta: 'teste' },
 ];
+// Se existir o arquivo conversas.json nesta pasta, ele vale no lugar da lista acima.
+// Assim o ATUALIZAR.bat pode trazer versões novas sem apagar as conversas que você configurou.
+// Exemplo de conversas.json:
+// [ { "conversa": "Mãe", "pasta": "mae" }, { "conversa": "Pai", "pasta": "pai" } ]
+try {
+  const arq = path.join(__dirname, 'conversas.json');
+  if (fs.existsSync(arq)) { CONVERSAS = JSON.parse(fs.readFileSync(arq, 'utf8')); console.log('📋 Conversas lidas do conversas.json'); }
+} catch (e) { console.log('⚠️  conversas.json com erro, usando a lista do baixador.js:', e.message); }
 const PASTA_BASE = path.join(__dirname, 'fotos');
 const LIMITE_MENSAGENS = 1500; // quantas mensagens olhar pra trás em cada conversa
 // ============================
