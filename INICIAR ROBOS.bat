@@ -6,6 +6,10 @@ if not exist "node_modules\whatsapp-web.js" (
   call npm install
   python -m pip install -q -r requirements.txt
 )
-start "Robo 1 - Baixador" cmd /k robo1.bat
-start "Robo 2 - Leitor" cmd /k python leitor.py
-start "Painel de Baixas" cmd /k python painel.py
+echo Abrindo os 3 programas (uma janela preta para cada)...
+start "Robo 1 - Baixador" /D "%~dp0" cmd /k robo1.bat
+timeout /t 3 /nobreak >nul
+start "Robo 2 - Leitor" /D "%~dp0" cmd /k python leitor.py
+timeout /t 3 /nobreak >nul
+start "Painel de Baixas" /D "%~dp0" cmd /k python painel.py
+timeout /t 3 /nobreak >nul
