@@ -195,6 +195,9 @@ client.on('ready', async () => {
   try { chats = await pegarConversas(); }
   catch (e) { return console.log('❌ ' + e.message); }
 
+  if (!CONVERSAS.length) {
+    console.log('❌ Nenhuma conversa configurada! Crie o arquivo conversas.json (veja o exemplo no baixador.js) ou preencha a lista CONVERSAS.');
+  }
   for (const cfg of CONVERSAS) {
     const norm = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
     // 1º nome exato; 2º ignorando maiúsculas, acentos e espaços a mais
