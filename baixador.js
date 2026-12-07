@@ -25,7 +25,8 @@ function naFila(tarefa) {
 //   { conversa: 'Pai', pasta: 'entregas' },
 // A numeração continua uma só (0001, 0002...) e o nome de quem mandou vai no nome da foto.
 let CONVERSAS = [
-  { conversa: 'Gabrielinha Princesinha Amorzinha', pasta: 'teste' },
+  { conversa: 'Mae', pasta: 'entregas' },
+  { conversa: 'Reinaldo Pai', pasta: 'entregas' },
 ];
 // Se existir o arquivo conversas.json nesta pasta, ele vale no lugar da lista acima.
 // Assim o ATUALIZAR.bat pode trazer versões novas sem apagar as conversas que você configurou.
