@@ -75,6 +75,12 @@ except Exception:
 
 _erros_avisados = set()
 
+# Só códigos de barras em linha (os das etiquetas). Não tenta QR e outros quadrados:
+# fica mais rápido e some o aviso "Invalid number of error correction symbols".
+_FORMATOS_ZXING = {}
+if zxingcpp and hasattr(zxingcpp.BarcodeFormat, "LinearCodes"):
+    _FORMATOS_ZXING = {"formats": zxingcpp.BarcodeFormat.LinearCodes}
+
 
 def _avisar_erro(nome, e):
     if nome not in _erros_avisados:
@@ -90,7 +96,7 @@ def _decodificar(v):
     v = np.ascontiguousarray(v, dtype=np.uint8)
     if zxingcpp:
         try:
-            for r in zxingcpp.read_barcodes(v):
+            for r in zxingcpp.read_barcodes(v, **_FORMATOS_ZXING):
                 if r.text:
                     achados.add(r.text.strip())
         except Exception as e:
@@ -568,20 +574,27 @@ class Leitor:
             return
         print(f"\n📷 {len(tarefas)} fotos novas para ler")
         caminhos = [os.path.join(pp, "entrada", n) for pp, n in tarefas]
+        dificeis = []
         try:
-            resultados = list(self.rapido.map(_ler_rapido, caminhos, chunksize=2))
+            # cada foto aparece assim que é lida (não espera as outras)
+            resultados = self.rapido.map(_ler_rapido, caminhos, chunksize=1)
+            for (pp, nome), caminho, r in zip(tarefas, caminhos, resultados):
+                if r.get("pendente"):
+                    dificeis.append((pp, nome, caminho, r["codigos"]))
+                else:
+                    try:
+                        self._guardar(pp, nome, r)
+                    except Exception as e:
+                        print(f"⚠️  não consegui guardar {nome}: {e}")
+                self.recolher_dificeis()
         except BrokenProcessPool:
             self._reabrir()
             return
-        dificeis = 0
-        for (pp, nome), caminho, r in zip(tarefas, caminhos, resultados):
-            if r.get("pendente"):
-                self.na_fila[(pp, nome)] = self.dificil.submit(_ler_dificil, caminho, r["codigos"])
-                dificeis += 1
-            else:
-                self._guardar(pp, nome, r)
+        # 2ª passada: só depois que as rápidas acabaram, para não disputar o processador
+        for pp, nome, caminho, codigos in dificeis:
+            self.na_fila[(pp, nome)] = self.dificil.submit(_ler_dificil, caminho, codigos)
         if dificeis:
-            print(f"  ⏳ {dificeis} fotos difíceis ficaram lendo em segundo plano (até {LIMITE_SEGUNDOS} s cada)")
+            print(f"  ⏳ {len(dificeis)} fotos difíceis ficaram lendo em segundo plano (até {LIMITE_SEGUNDOS} s cada)")
 
     def recolher_dificeis(self, esperar=False):
         """Guarda as fotos difíceis que já terminaram (sem esperar as outras)."""
