@@ -34,6 +34,14 @@ def ler_json(caminho):
         return {}
 
 
+def _lista_codigos(r):
+    """O leitor guarda os códigos lidos como "a | b | c"; aqui vira lista."""
+    c = (r or {}).get("codigos", [])
+    if isinstance(c, str):
+        c = c.split("|")
+    return [x.strip() for x in c if isinstance(x, str) and x.strip()]
+
+
 def dias_disponiveis():
     if not os.path.isdir(PASTA_FOTOS):
         return []
@@ -71,8 +79,7 @@ def dados_do_dia(dia):
                 "dia": dia,
                 "codigo": m.get("codigo") or (r.get("codigo", "") if r else ""),
                 # outros códigos de pacote lidos na mesma foto (só os que têm cara de J&T ou iMile)
-                "outros": [c for c in (r.get("codigos", []) if r else [])
-                           if isinstance(c, str) and CODIGO_PACOTE.match(c)],
+                "outros": [c for c in _lista_codigos(r) if CODIGO_PACOTE.match(c)],
                 "motivo": r.get("motivo", "") if r else "ainda não lida pelo Robô 2",
                 "repetido": bool(r and "REPETIDO" in r.get("motivo", "")),
                 "pelo_texto": bool(r and r.get("origem") == "texto" and not m.get("codigo")),

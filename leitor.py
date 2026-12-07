@@ -8,18 +8,30 @@ Lê as fotos que o Robô 1 baixou e separa por EMPRESA (e conta, quando dá):
   conferir      -> não deu pra saber nem a empresa
 Também gera "resultado.csv" (abre no Excel) com o código de cada pacote.
 
+Para ser rápido, lê em DUAS PASSADAS e usa vários núcleos do computador ao mesmo tempo:
+  1ª passada: leitura rápida de todas as fotos novas (resolve a maioria em menos de 1 s
+              e o painel já enche);
+  2ª passada: as fotos difíceis (etiqueta torta, amassada, pequena) vão para segundo plano,
+              com no máximo LIMITE_SEGUNDOS cada, sem segurar as fotos novas que chegam.
+
 Uso:  python leitor.py              (fica ligado e separa cada foto nova sozinho)
       python leitor.py 2026-12-05   (processa outro dia uma vez)
 """
 import sys, os, re, json, csv, shutil, datetime, time
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import cv2
 import numpy as np
+
+# Só a janela principal escreve os avisos (os ajudantes em paralelo ficam quietos)
+_PRINCIPAL = __name__ == "__main__"
 
 try:
     import zxingcpp  # leitor de código de barras
 except ImportError:
     zxingcpp = None
-    print("⚠️  zxing-cpp não instalado: rode  pip install zxing-cpp  (a leitura fica bem pior sem ele)")
+    if _PRINCIPAL:
+        print("⚠️  zxing-cpp não instalado: rode  pip install zxing-cpp  (a leitura fica bem pior sem ele)")
 
 # Leitor de TEXTO (opcional). Se o Tesseract estiver instalado, o robô também
 # lê as letras da etiqueta: acha "J&T", "iMile" e o número impresso embaixo das barras.
@@ -36,7 +48,8 @@ try:
     TEM_OCR = True
 except Exception:
     TEM_OCR = False
-    print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
+    if _PRINCIPAL:
+        print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
 VERSAO = 8  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
@@ -44,6 +57,9 @@ VERSAO = 8  # fotos que caíram em "conferir" numa versão antiga são lidas de 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
 LIMITE_AZUL = 0.30      # % da etiqueta com tinta azul pra contar como "azul"
+LIMITE_SEGUNDOS = 8     # foto difícil: desiste depois disso e deixa o código para digitar à mão
+NUCLEOS = 4             # quantas fotos difíceis lê ao mesmo tempo (0 = decide sozinho)
+INTERVALO = 5           # de quantos em quantos segundos olha se chegou foto nova
 # =====================
 
 # Padrões de código
@@ -150,65 +166,98 @@ def _girar(g, graus):
     return cv2.warpAffine(g, M, (nw, nh), borderValue=255)
 
 
-def ler_codigos(img):
-    """Lê os códigos da foto. Começa rápido e vai apertando até achar um código útil."""
-    codigos = set()
+class Prazo:
+    """Relógio da foto: diz se ainda dá tempo de tentar mais um jeito de ler."""
+
+    def __init__(self, segundos=None):
+        self.fim = time.monotonic() + segundos if segundos else None
+        self.estourou = False
+
+    def restante(self):
+        return None if self.fim is None else self.fim - time.monotonic()
+
+    def acabou(self):
+        if self.fim is not None and time.monotonic() >= self.fim:
+            self.estourou = True
+        return self.estourou
+
+    def antes(self, segundos):
+        """Um prazo menor dentro deste (para guardar tempo para a leitura de texto)."""
+        p = Prazo()
+        if self.fim is not None:
+            p.fim = min(self.fim, time.monotonic() + segundos)
+        return p
+
+
+def ler_codigos(img, modo="completo", prazo=None, codigos=None):
+    """Lê os códigos da foto. Começa rápido e vai apertando até achar um código útil.
+    modo "rapido": só os jeitos rápidos (1ª passada);
+    modo "dificil": só os jeitos demorados, até o prazo acabar (2ª passada);
+    modo "completo": tudo, um depois do outro."""
+    codigos = set(codigos or ())
+    prazo = prazo or Prazo()
     cinza = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(cinza)
 
-    def tentar(v):
-        codigos.update(_decodificar(v))
-        return bool(_uteis(codigos))
+    class Pronto(Exception):
+        pass
 
-    # 1) rápido: foto inteira
-    for v in (img, clahe):
-        if tentar(v):
+    def tentar(v):
+        if modo != "rapido" and prazo.acabou():
+            raise Pronto  # passou do tempo: desiste
+        codigos.update(_decodificar(v))
+        if _uteis(codigos):
+            raise Pronto
+
+    try:
+        if modo in ("rapido", "completo"):
+            # 1) rápido: foto inteira
+            for v in (img, clahe):
+                tentar(v)
+            # 2) foto inteira em vários tamanhos e com mais nitidez
+            for lado in (1200, 2000, 2800):
+                base = _redimensionar(clahe, lado)
+                for v in (base, _nitidez(base)):
+                    tentar(v)
+        if modo == "rapido":
             return codigos
 
-    # 2) foto inteira em vários tamanhos e com mais nitidez
-    for lado in (1200, 2000, 2800):
-        base = _redimensionar(clahe, lado)
-        for v in (base, _nitidez(base)):
-            if tentar(v):
-                return codigos
+        # 3) só a etiqueta, maior, nítida, preto-e-branco, girada
+        m = mascara_etiqueta(img).astype(np.uint8)
+        x, y, w, h = cv2.boundingRect(m)
+        recorte = clahe[y:y + h, x:x + w] if (w > 80 and h > 80) else clahe
+        for lado in (1600, 2400, 3200):
+            base = _redimensionar(recorte, lado)
+            nitida = _nitidez(base)
+            _, pb = cv2.threshold(nitida, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            adapt = cv2.adaptiveThreshold(nitida, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 41, 10)
+            for v in (base, nitida, pb, adapt):
+                tentar(v)
+            # etiqueta torta: gira um pouquinho pros dois lados
+            for graus in (-12, -6, 6, 12):
+                tentar(_girar(nitida, graus))
 
-    # 3) só a etiqueta, maior, nítida, preto-e-branco, girada
-    m = mascara_etiqueta(img).astype(np.uint8)
-    x, y, w, h = cv2.boundingRect(m)
-    recorte = clahe[y:y + h, x:x + w] if (w > 80 and h > 80) else clahe
-    for lado in (1600, 2400, 3200):
-        base = _redimensionar(recorte, lado)
-        nitida = _nitidez(base)
-        _, pb = cv2.threshold(nitida, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        adapt = cv2.adaptiveThreshold(nitida, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 41, 10)
-        for v in (base, nitida, pb, adapt):
-            if tentar(v):
-                return codigos
-        # etiqueta torta: gira um pouquinho pros dois lados
-        for graus in (-12, -6, 6, 12):
-            if tentar(_girar(nitida, graus)):
-                return codigos
+        # 4) etiqueta amassada: corta em pedaços e lê cada um ampliado
+        alvo = _nitidez(_redimensionar(recorte, 2400))
+        H, W = alvo.shape[:2]
+        for linhas, colunas in ((2, 1), (1, 2), (3, 1), (2, 2)):
+            ph, pw = H // linhas, W // colunas
+            for i in range(linhas):
+                for j in range(colunas):
+                    y0, x0 = max(0, i * ph - ph // 4), max(0, j * pw - pw // 4)
+                    pedaco = alvo[y0:min(H, (i + 1) * ph + ph // 4), x0:min(W, (j + 1) * pw + pw // 4)]
+                    tentar(_redimensionar(pedaco, 1800))
 
-    # 4) etiqueta amassada: corta em pedaços e lê cada um ampliado
-    alvo = _nitidez(_redimensionar(recorte, 2400))
-    H, W = alvo.shape[:2]
-    for linhas, colunas in ((2, 1), (1, 2), (3, 1), (2, 2)):
-        ph, pw = H // linhas, W // colunas
-        for i in range(linhas):
-            for j in range(colunas):
-                y0, x0 = max(0, i * ph - ph // 4), max(0, j * pw - pw // 4)
-                pedaco = alvo[y0:min(H, (i + 1) * ph + ph // 4), x0:min(W, (j + 1) * pw + pw // 4)]
-                if tentar(_redimensionar(pedaco, 1800)):
-                    return codigos
-
-    # 5) etiqueta torta em qualquer ângulo: amplia 2x e vai girando de 10 em 10 graus
-    recorte_cinza = cinza[y:y + h, x:x + w] if (w > 80 and h > 80) else cinza
-    for escala, passo in ((2, 10), (3, 15)):
-        ampliada = cv2.resize(recorte_cinza, None, fx=escala, fy=escala, interpolation=cv2.INTER_CUBIC)
-        for graus in range(0, 180, passo):
-            v = _girar(ampliada, graus)
-            if tentar(v) or tentar(cv2.GaussianBlur(v, (3, 3), 0)):
-                return codigos
+        # 5) etiqueta torta em qualquer ângulo: amplia 2x e vai girando de 10 em 10 graus
+        recorte_cinza = cinza[y:y + h, x:x + w] if (w > 80 and h > 80) else cinza
+        for escala, passo in ((2, 10), (3, 15)):
+            ampliada = cv2.resize(recorte_cinza, None, fx=escala, fy=escala, interpolation=cv2.INTER_CUBIC)
+            for graus in range(0, 180, passo):
+                v = _girar(ampliada, graus)
+                tentar(v)
+                tentar(cv2.GaussianBlur(v, (3, 3), 0))
+    except Pronto:
+        pass
     return codigos
 
 
@@ -216,10 +265,22 @@ def ler_codigos(img):
 TROCAS = str.maketrans({"O": "0", "o": "0", "D": "0", "I": "1", "l": "1", "|": "1", "S": "5", "B": "8", "Z": "2"})
 
 
-def ler_texto(img):
+def _ocr(v, cfg, prazo):
+    """Uma leitura do Tesseract, respeitando o tempo que sobra."""
+    if prazo.acabou():
+        return None
+    resto = prazo.restante()
+    try:
+        return pytesseract.image_to_string(v, config=cfg, timeout=max(1, resto) if resto is not None else 0)
+    except Exception:
+        return ""
+
+
+def ler_texto(img, prazo=None):
     """Lê as letras da etiqueta (só se o Tesseract estiver instalado)."""
     if not TEM_OCR:
         return ""
+    prazo = prazo or Prazo()
     m = mascara_etiqueta(img).astype(np.uint8)
     x, y, w, h = cv2.boundingRect(m)
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -229,10 +290,10 @@ def ler_texto(img):
     texto = ""
     for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
         v = g if giro is None else cv2.rotate(g, giro)
-        try:
-            texto += "\n" + pytesseract.image_to_string(v, config="--psm 11")
-        except Exception:
-            pass
+        lido = _ocr(v, "--psm 11", prazo)
+        if lido is None:
+            return texto  # passou do tempo
+        texto += "\n" + lido
         if empresa_pelo_texto(texto) and codigos_pelo_texto(texto):
             return texto
     # 2ª tentativa: foto inteira ampliada, lendo linha por linha (pega o número
@@ -242,10 +303,10 @@ def ler_texto(img):
     for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
         v = g2 if giro is None else cv2.rotate(g2, giro)
         for cfg in ("--psm 6", "--psm 6 -c tessedit_char_whitelist=0123456789"):
-            try:
-                texto += "\n" + pytesseract.image_to_string(v, config=cfg)
-            except Exception:
-                pass
+            lido = _ocr(v, cfg, prazo)
+            if lido is None:
+                return texto  # passou do tempo
+            texto += "\n" + lido
             if codigos_pelo_texto(texto):
                 return texto
     return texto
@@ -306,12 +367,20 @@ def parece_etiqueta(texto):
     return bool(re.search(r"destinat|remet|receiver|sender|\bcep\b|order|\d{9,}|711", t))
 
 
-def classificar(arquivo):
+def classificar(arquivo, modo="completo", limite=None, ja_lidos=()):
+    """Decide para onde vai a foto.
+    modo "rapido": se não achar um código útil logo, devolve {"pendente": True, ...} para a 2ª passada;
+    modo "dificil": tenta os jeitos demorados (e as letras) por no máximo `limite` segundos."""
     img = cv2.imread(arquivo)
     if img is None:
         return dict(destino="conferir", motivo="foto não abriu", codigo="", codigos="", origem="", vermelho=0, azul=0)
 
-    codigos = ler_codigos(img)
+    prazo = Prazo(limite if modo == "dificil" else None)
+    # guarda uns 40% do tempo para a leitura das letras, se o Tesseract estiver instalado
+    prazo_barras = prazo.antes(limite * 0.6) if (modo == "dificil" and limite and TEM_OCR) else prazo
+    codigos = ler_codigos(img, modo, prazo_barras, ja_lidos)
+    if modo == "rapido" and not _uteis(codigos):
+        return {"pendente": True, "codigos": sorted(codigos)}
     uteis = _uteis(codigos)
     jt = sorted(c for c in uteis if RE_JT.match(c))
     imile = sorted(c for c in uteis if RE_IMILE.match(c))
@@ -326,7 +395,7 @@ def classificar(arquivo):
         empresa, codigo, origem = "imile", imile[0], "barras"
     else:
         # barras não leram: tenta pelas letras da etiqueta
-        texto = ler_texto(img)
+        texto = ler_texto(img, prazo)
         if texto:
             pelo_texto = codigos_pelo_texto(texto)
             jt_t = [c for c in pelo_texto if RE_JT.match(c)]
@@ -339,6 +408,8 @@ def classificar(arquivo):
     aviso = " — código lido pelas letras, confira" if origem == "texto" else ""
     if not codigo and empresa:
         aviso = " — código não lido, digite à mão"
+    if not codigo and (prazo.estourou or prazo_barras.estourou):
+        aviso += f" (desistiu depois de {limite:g} s)"
 
     if empresa == "imile":
         return dict(base, destino="imile", motivo="iMile" + aviso, codigo=codigo, origem=origem)
@@ -362,79 +433,199 @@ def classificar(arquivo):
         dica = "tem vermelho: iMile ou J&T Marcelene"
     else:
         dica = "sem cor clara"
-    return dict(base, destino="conferir", motivo=f"empresa não identificada ({dica})", codigo="", origem="")
+    return dict(base, destino="conferir", motivo=f"empresa não identificada ({dica})" + aviso, codigo="", origem="")
+
+
+# ---------------------------------------------------------------- trabalho em paralelo
+def _preparar_ajudante():
+    """Cada ajudante usa 1 núcleo só (senão vários brigam pelo mesmo processador)."""
+    os.environ["OMP_THREAD_LIMIT"] = "1"  # o Tesseract também
+    try:
+        cv2.setNumThreads(1)
+    except Exception:
+        pass
+
+
+def _ler_rapido(arquivo):
+    try:
+        return classificar(arquivo, "rapido")
+    except Exception:
+        return {"pendente": True, "codigos": []}  # deixa para a 2ª passada
+
+
+def _ler_dificil(arquivo, ja_lidos):
+    return classificar(arquivo, "dificil", LIMITE_SEGUNDOS, ja_lidos)
+
+
+def _quantos_nucleos():
+    total = os.cpu_count() or 2
+    if NUCLEOS:
+        return max(1, min(NUCLEOS, total))
+    return max(1, min(4, total - 1))
 
 
 # ---------------------------------------------------------------- pastas
-def processar_pessoa(pasta_pessoa):
-    entrada = os.path.join(pasta_pessoa, "entrada")
-    if not os.path.isdir(entrada):
-        return
-    arq_feitos = os.path.join(pasta_pessoa, "leitor.json")
-    feitos = json.load(open(arq_feitos, encoding="utf-8")) if os.path.exists(arq_feitos) else {}
+def _ler_json(caminho):
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
-    fotos = sorted(f for f in os.listdir(entrada) if f.lower().endswith(".jpg"))
-    agora = time.time()
 
-    def precisa_ler(f):
-        if agora - os.path.getmtime(os.path.join(entrada, f)) <= 3:
-            return False  # o Robô 1 pode estar terminando de salvar
-        r = feitos.get(f)
-        if r is None:
-            return True
-        # a cópia separada foi apagada (pela pessoa ou pelo botão "Ler de novo" do painel): lê de novo
-        if not os.path.exists(os.path.join(pasta_pessoa, r["destino"], r.get("salvo_como", f))):
-            return True
-        # tenta de novo o que não foi bem lido numa versão antiga do robô
-        return r.get("versao", 1) < VERSAO and (r["destino"] == "conferir" or not r.get("codigo"))
+class Leitor:
+    """Lê as fotos em duas passadas: rápida para todas, demorada só para as difíceis
+    (em segundo plano, sem segurar as fotos novas)."""
 
-    novas = [f for f in fotos if precisa_ler(f)]
-    if not novas:
-        return
-    print(f"\n📂 {os.path.basename(pasta_pessoa)}: {len(novas)} fotos para ler")
+    def __init__(self):
+        self.nucleos = _quantos_nucleos()
+        self._abrir()
 
-    ja_vistos = {r["codigo"]: n for n, r in feitos.items() if r.get("codigo") and n not in novas}
-    for nome in novas:
+    def _abrir(self):
+        self.rapido = ProcessPoolExecutor(self.nucleos, initializer=_preparar_ajudante)
+        self.dificil = ProcessPoolExecutor(self.nucleos, initializer=_preparar_ajudante)
+        self.na_fila = {}  # (pasta_pessoa, nome) -> leitura demorada em andamento
+
+    def _reabrir(self):
+        print("⚠️  um ajudante parou de repente; reiniciando a leitura das fotos difíceis")
+        for pool in (self.rapido, self.dificil):
+            pool.shutdown(wait=False, cancel_futures=True)
+        self._abrir()
+
+    def fechar(self):
+        for pool in (self.rapido, self.dificil):
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    # ---------- uma pasta de pessoa
+    def _novas(self, pasta_pessoa, feitos):
+        entrada = os.path.join(pasta_pessoa, "entrada")
+        if not os.path.isdir(entrada):
+            return []
+        agora = time.time()
+
+        def precisa_ler(f):
+            if (pasta_pessoa, f) in self.na_fila:
+                return False  # já está sendo lida em segundo plano
+            if agora - os.path.getmtime(os.path.join(entrada, f)) <= 3:
+                return False  # o Robô 1 pode estar terminando de salvar
+            r = feitos.get(f)
+            if r is None:
+                return True
+            # a cópia separada foi apagada (pela pessoa ou pelo botão "Ler de novo" do painel): lê de novo
+            if not os.path.exists(os.path.join(pasta_pessoa, r["destino"], r.get("salvo_como", f))):
+                return True
+            # tenta de novo o que não foi bem lido numa versão antiga do robô
+            return r.get("versao", 1) < VERSAO and (r["destino"] == "conferir" or not r.get("codigo"))
+
+        return [f for f in sorted(os.listdir(entrada)) if f.lower().endswith(".jpg") and precisa_ler(f)]
+
+    def _guardar(self, pasta_pessoa, nome, r):
+        """Copia a foto para a pasta certa e anota no leitor.json e no resultado.csv."""
+        arq_feitos = os.path.join(pasta_pessoa, "leitor.json")
+        feitos = _ler_json(arq_feitos)
         antigo = feitos.get(nome)
-        if antigo:  # apaga a cópia antiga antes de ler de novo
+        if antigo:  # apaga a cópia antiga antes de guardar a nova
             try:
                 os.remove(os.path.join(pasta_pessoa, antigo["destino"], antigo.get("salvo_como", nome)))
             except OSError:
                 pass
-
-        r = classificar(os.path.join(entrada, nome))
-        if r["codigo"] and r["codigo"] in ja_vistos:
-            r["motivo"] += f" | REPETIDO (mesmo pacote da {ja_vistos[r['codigo']]})"
-        elif r["codigo"]:
-            ja_vistos[r["codigo"]] = nome
+        if r["codigo"]:
+            igual = next((n for n, x in sorted(feitos.items()) if n != nome and x.get("codigo") == r["codigo"]), None)
+            if igual:
+                r["motivo"] += f" | REPETIDO (mesmo pacote da {igual})"
 
         destino = os.path.join(pasta_pessoa, r["destino"])
         os.makedirs(destino, exist_ok=True)
         num = nome.split("_")[0]
         novo_nome = f"{num}_{r['codigo']}.jpg" if r["codigo"] else nome
-        shutil.copy2(os.path.join(entrada, nome), os.path.join(destino, novo_nome))
+        shutil.copy2(os.path.join(pasta_pessoa, "entrada", nome), os.path.join(destino, novo_nome))
         feitos[nome] = dict(r, arquivo=nome, salvo_como=novo_nome, versao=VERSAO)
         icone = "✅" if r["destino"] != "conferir" and r["codigo"] else "🟡" if r["destino"] != "conferir" else "❓"
         print(f"  {icone} {nome} -> {r['destino']:13} {r['codigo']:16} ({r['motivo']})")
-        json.dump(feitos, open(arq_feitos, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        temp = arq_feitos + ".tmp"
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(feitos, f, ensure_ascii=False, indent=2)
+        os.replace(temp, arq_feitos)  # o painel nunca pega o arquivo pela metade
+        self._csv(pasta_pessoa, feitos)
 
-    with open(os.path.join(pasta_pessoa, "resultado.csv"), "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f, delimiter=";")
-        w.writerow(["foto", "destino", "codigo", "origem_do_codigo", "motivo", "vermelho_%", "azul_%", "todos_os_codigos_lidos"])
-        for nome in sorted(feitos):
-            r = feitos[nome]
-            w.writerow([nome, r["destino"], r["codigo"], r.get("origem", ""), r["motivo"], r["vermelho"], r["azul"], r["codigos"]])
+    @staticmethod
+    def _csv(pasta_pessoa, feitos):
+        with open(os.path.join(pasta_pessoa, "resultado.csv"), "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(["foto", "destino", "codigo", "origem_do_codigo", "motivo", "vermelho_%", "azul_%", "todos_os_codigos_lidos"])
+            for nome in sorted(feitos):
+                r = feitos[nome]
+                w.writerow([nome, r["destino"], r["codigo"], r.get("origem", ""), r["motivo"], r["vermelho"], r["azul"], r["codigos"]])
+
+    # ---------- uma volta
+    def passada_rapida(self, pastas_pessoas):
+        """1ª passada: todas as fotos novas de todo mundo, vários núcleos ao mesmo tempo."""
+        tarefas = []
+        for pp in pastas_pessoas:
+            feitos = _ler_json(os.path.join(pp, "leitor.json"))
+            tarefas += [(pp, n) for n in self._novas(pp, feitos)]
+        if not tarefas:
+            return
+        print(f"\n📷 {len(tarefas)} fotos novas para ler")
+        caminhos = [os.path.join(pp, "entrada", n) for pp, n in tarefas]
+        try:
+            resultados = list(self.rapido.map(_ler_rapido, caminhos, chunksize=2))
+        except BrokenProcessPool:
+            self._reabrir()
+            return
+        dificeis = 0
+        for (pp, nome), caminho, r in zip(tarefas, caminhos, resultados):
+            if r.get("pendente"):
+                self.na_fila[(pp, nome)] = self.dificil.submit(_ler_dificil, caminho, r["codigos"])
+                dificeis += 1
+            else:
+                self._guardar(pp, nome, r)
+        if dificeis:
+            print(f"  ⏳ {dificeis} fotos difíceis ficaram lendo em segundo plano (até {LIMITE_SEGUNDOS} s cada)")
+
+    def recolher_dificeis(self, esperar=False):
+        """Guarda as fotos difíceis que já terminaram (sem esperar as outras)."""
+        while self.na_fila:
+            prontas = [(k, f) for k, f in self.na_fila.items() if f.done()]
+            for (pp, nome), fut in prontas:
+                del self.na_fila[(pp, nome)]
+                try:
+                    r = fut.result()
+                except BrokenProcessPool:
+                    self._reabrir()  # as que estavam na fila são lidas de novo na próxima volta
+                    return
+                except Exception as e:
+                    r = dict(destino="conferir", motivo=f"erro ao ler: {e}", codigo="", codigos="", origem="",
+                             vermelho=0, azul=0)
+                try:
+                    self._guardar(pp, nome, r)
+                except Exception as e:
+                    print(f"⚠️  não consegui guardar {nome}: {e}")
+            if not esperar:
+                return
+            if not prontas:
+                time.sleep(0.2)
+
+    def volta(self, dia):
+        pasta_dia = os.path.join(PASTA_FOTOS, dia)
+        self.recolher_dificeis()
+        if not os.path.isdir(pasta_dia):
+            return False
+        pessoas = [os.path.join(pasta_dia, p) for p in sorted(os.listdir(pasta_dia))
+                   if os.path.isdir(os.path.join(pasta_dia, p))]
+        self.passada_rapida(pessoas)
+        self.recolher_dificeis()
+        return True
 
 
 def rodar_uma_vez(dia):
-    pasta_dia = os.path.join(PASTA_FOTOS, dia)
-    if not os.path.isdir(pasta_dia):
-        return False
-    for pessoa in sorted(os.listdir(pasta_dia)):
-        p = os.path.join(pasta_dia, pessoa)
-        if os.path.isdir(p):
-            processar_pessoa(p)
-    return True
+    leitor = Leitor()
+    try:
+        achou = leitor.volta(dia)
+        leitor.recolher_dificeis(esperar=True)
+        return achou
+    finally:
+        leitor.fechar()
 
 
 def main():
@@ -444,14 +635,25 @@ def main():
         return
     testar_leitor()
     print("✅ Leitura de texto (Tesseract) ligada" if TEM_OCR else "ℹ️  Leitura de texto desligada")
-    print("🤖 Leitor ligado. Separando as fotos novas a cada 15 segundos.")
+    leitor = Leitor()
+    print(f"🤖 Leitor ligado. Olha as fotos novas a cada {INTERVALO} segundos, lendo {leitor.nucleos} ao mesmo tempo.")
+    print(f"   Foto difícil: no máximo {LIMITE_SEGUNDOS} s; se não achar, fica para digitar à mão.")
     print("   Para parar, aperte Ctrl + C.")
-    while True:
-        try:
-            rodar_uma_vez(datetime.date.today().isoformat())
-        except Exception as e:
-            print("⚠️ ", e)
-        time.sleep(15)
+    try:
+        while True:
+            try:
+                leitor.volta(datetime.date.today().isoformat())
+            except Exception as e:
+                print("⚠️ ", e)
+            # enquanto espera, já vai guardando as difíceis que terminarem
+            fim = time.monotonic() + INTERVALO
+            while time.monotonic() < fim:
+                leitor.recolher_dificeis()
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        leitor.fechar()
 
 
 if __name__ == "__main__":
