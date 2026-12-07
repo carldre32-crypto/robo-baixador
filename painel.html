@@ -117,6 +117,8 @@
   .viz .rotulo { width: 100%; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--suave); }
   .viz img { height: 120px; border-radius: 10px; border: 1px solid var(--borda); cursor: pointer; }
   .viz img:hover { border-color: var(--conferir); }
+  .viz img.ativa { border: 3px solid var(--conferir); }
+  .mostrando { position: absolute; left: 12px; bottom: 12px; padding: 8px 12px; border-radius: 10px; background: rgba(0,0,0,.7); color: #fff; font-size: 14px; pointer-events: none; }
   .busca { position: relative; flex: 1; max-width: 420px; }
   .busca input { width: 100%; padding-left: 36px; padding-right: 34px; }
   .busca .lupa { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 14px; opacity: .7; pointer-events: none; }
@@ -235,7 +237,24 @@ function vizinhas(i) {
   }
   return out;
 }
+// Seta → troca a foto grande pela fachada ao lado (sem sair do pacote); ← volta.
+function vizAtual(i) {
+  if (!i || est.verViz.id !== i.id || est.verViz.k < 0) return null;
+  return vizinhas(i)[est.verViz.k] || null;
+}
+function trocarViz(passo) {
+  const i = est.itens.find(x => x.id === est.sel);
+  if (!i) return false;
+  const viz = vizinhas(i);
+  const k = (est.verViz.id === i.id ? est.verViz.k : -1) + passo;
+  if (k < -1 || k >= viz.length) return false; // acabaram as fachadas: deixa a seta mudar de foto
+  est.verViz = { id: i.id, k };
+  est.giro = 0; est.vista = { z: 1, x: 0, y: 0 }; est.assinatura = null;
+  desenharDetalhe();
+  return true;
+}
 const est = {
+  verViz: { id: null, k: -1 },
   busca: "", achados: null,
   dia: null, itens: [], aba: "jt", conta: "todas", mostrarFeitos: false, sel: null, giro: 0, vista: { z: 1, x: 0, y: 0 },
 };
@@ -403,7 +422,7 @@ function desenhar() {
 function desenharDetalhe() {
   const i = est.itens.find(x => x.id === est.sel);
   // não redesenha se nada mudou (não apaga zoom nem o que ela está digitando)
-  const assinatura = JSON.stringify(i || null);
+  const assinatura = JSON.stringify([i || null, est.verViz]);
   if (assinatura === est.assinatura) return;
   est.assinatura = assinatura;
   if (!i) { $("detalhe").innerHTML = `<div class="vazio" style="grid-column:1/-1;align-self:center"><span class="grande">🖼️</span>Selecione uma foto na lista.</div>`; return; }
@@ -429,9 +448,10 @@ function desenharDetalhe() {
     </div>` : "";
   $("detalhe").innerHTML = `
     <div class="foto">
-      <img id="fotoGrande" src="${i.foto}" style="transform: ${transformFoto()}" class="${est.vista.z > 1 ? "ampliada" : ""}" alt="" draggable="false">
+      <img id="fotoGrande" src="${(vizAtual(i) || i).foto}" style="transform: ${transformFoto()}" class="${est.vista.z > 1 ? "ampliada" : ""}" alt="" draggable="false">
       <button class="girar" id="girar">⟳ Girar</button>
       <button class="girar" id="reler" style="right:auto;left:12px" title="Pede pro robô analisar esta foto de novo">🔄 Ler de novo</button>
+      ${vizAtual(i) ? `<div class="mostrando">${vizAtual(i).empresa === "fachada" ? "Fachada" : "Pacote"} ao lado · #${vizAtual(i).numero} · ${vizAtual(i).hora} &nbsp;—&nbsp; <b>←</b> volta</div>` : ""}
       <div class="zoomctl"><button id="zMenos" title="Diminuir (-)">－</button><span id="zNivel">${Math.round(est.vista.z * 100)}%</span><button id="zMais" title="Aumentar (+)">＋</button><button id="zReset" title="Tamanho normal (0)">↺</button></div>
     </div>
     <div class="painel">
@@ -455,12 +475,12 @@ function desenharDetalhe() {
         <button class="b nav" id="ant">← Anterior</button>
         <button class="b nav" id="prox">Próxima →</button>
       </div>
-      ${vizinhas(i).length ? `<div class="viz"><div class="rotulo">${i.empresa === "fachada" ? "Pacote ao lado" : "Fachada ao lado"}</div>${vizinhas(i).map(v => `<img src="${v.foto}" data-viz="${v.id}" title="#${v.numero} ${v.hora}" alt="">`).join("")}</div>` : ""}
+      ${vizinhas(i).length ? `<div class="viz"><div class="rotulo">${i.empresa === "fachada" ? "Pacote ao lado" : "Fachada ao lado"}</div>${vizinhas(i).map(v => `<img src="${v.foto}" data-viz="${v.id}" class="${vizAtual(i) === v ? "ativa" : ""}" title="#${v.numero} ${v.hora}" alt="">`).join("")}</div>` : ""}
       ${i.pelo_texto ? `<div class="nota alerta">🔎 O código de barras estava ilegível e o robô leu os números impressos. Pode ter um dígito errado — confira com a foto.</div>` : ""}
       ${i.repetido ? `<div class="nota alerta">⚠️ Mesmo pacote de outra foto já lida. Confira para não dar baixa duas vezes.</div>` : ""}
       ${manual}
       <div class="nota">🤖 ${i.motivo}</div>
-      <div class="atalhos"><b>Enter</b> marca e vai pra próxima · <b>↑ ↓</b> navega · <b>C</b> copia · roda do mouse = zoom · arraste para mover · <b>+ − 0</b></div>
+      <div class="atalhos"><b>Enter</b> marca e vai pra próxima · <b>↑ ↓</b> navega · <b>→ ←</b> fachada ao lado · <b>C</b> copia · roda do mouse = zoom · arraste para mover · <b>+ − 0</b></div>
     </div>`;
   if ($("mDestino") && i.empresa !== "conferir") {
     $("mDestino").value = i.empresa === "jt" ? (i.conta ? "jt-" + i.conta.toLowerCase() : "jt") : i.empresa;
@@ -625,8 +645,10 @@ document.addEventListener("change", e => {
 document.addEventListener("keydown", e => {
   if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
   if (e.key === "Enter") { e.preventDefault(); alternarBaixa(); }
-  else if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); mover(1); }
-  else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); mover(-1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); if (!trocarViz(1)) mover(1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); if (!trocarViz(-1)) mover(-1); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); mover(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); mover(-1); }
   else if (e.key.toLowerCase() === "c") copiar();
   else if (e.key === "+" || e.key === "=") zoomEm(est.vista.z * 1.5, 0, 0);
   else if (e.key === "-") zoomEm(est.vista.z / 1.5, 0, 0);
