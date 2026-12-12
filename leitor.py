@@ -52,7 +52,7 @@ except Exception:
         print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 9  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 10  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -368,6 +368,23 @@ def cores_da_caneta(img):
 
 
 # ---------------------------------------------------------------- decisão
+def tem_retangulo_de_etiqueta(img):
+    """Etiqueta = retângulo branco grande e bem 'cheio'. Pega etiquetas borradas que o OCR não leu."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    branco = ((hsv[..., 1] < 60) & (hsv[..., 2] > 150)).astype(np.uint8) * 255
+    branco = cv2.morphologyEx(branco, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    cs, _ = cv2.findContours(branco, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    total = img.shape[0] * img.shape[1]
+    for c in cs:
+        area = cv2.contourArea(c)
+        if area < 0.05 * total:
+            continue
+        (_, _), (w, h), _ = cv2.minAreaRect(c)
+        if w * h > 0 and area / (w * h) > 0.8 and 0.3 < min(w, h) / max(w, h):
+            return True
+    return False
+
+
 def parece_etiqueta(texto):
     t = (texto or "").lower()
     return bool(re.search(r"destinat|remet|receiver|sender|\bcep\b|order|\d{9,}|711", t))
@@ -430,6 +447,10 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=()):
     # (só se o texto da foto parece mesmo de etiqueta; senão uma parede/céu azul viraria "J&T")
     if azul >= LIMITE_AZUL and vermelho < LIMITE_VERMELHO and parece_etiqueta(texto):
         return dict(base, destino="jt-reinaldo", motivo="J&T pela caneta azul — código não lido, digite à mão",
+                    codigo="", origem="")
+    # sem código, sem palavras de etiqueta E sem um retângulo branco de etiqueta: fachada/local
+    if TEM_OCR and not codigos and texto and not parece_etiqueta(texto) and not tem_retangulo_de_etiqueta(img):
+        return dict(base, destino="fachada", motivo="sem etiqueta — provável foto da fachada/local",
                     codigo="", origem="")
     if vermelho >= LIMITE_VERMELHO:
         dica = "tem vermelho: iMile ou J&T Marcelene"
