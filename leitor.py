@@ -52,7 +52,7 @@ except Exception:
         print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 10  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 11  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -367,22 +367,49 @@ def cores_da_caneta(img):
     return vermelho, azul
 
 
+def conta_pela_cor(vermelho, azul):
+    """Qual caneta manda: "vermelho", "azul", "os dois" (empate, confira) ou "" (nenhuma).
+    Antes qualquer pontinho vermelho (fita, logo, dedo) ganhava do azul; agora a cor
+    precisa ser pelo menos o DOBRO da outra para decidir sozinha."""
+    tem_v, tem_a = vermelho >= LIMITE_VERMELHO, azul >= LIMITE_AZUL
+    if tem_v and (not tem_a or vermelho >= 2 * azul):
+        return "vermelho"
+    if tem_a and (not tem_v or azul >= 2 * vermelho):
+        return "azul"
+    return "os dois" if tem_v and tem_a else ""
+
+
 # ---------------------------------------------------------------- decisão
+def tem_codigo_de_barras(img):
+    """Acha barras de etiqueta na foto, mesmo pequenas demais para ler o número
+    (foto da carga inteira, com várias etiquetas pequenas). Se achar, não é fachada."""
+    try:
+        g = _redimensionar(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 2000)
+        ok, pontos = cv2.barcode.BarcodeDetector().detect(g)
+        return bool(ok and pontos is not None and len(pontos))
+    except Exception:
+        return False
+
+
 def tem_retangulo_de_etiqueta(img):
-    """Etiqueta = retângulo branco grande e bem 'cheio'. Pega etiquetas borradas que o OCR não leu."""
+    """Etiqueta = retângulo branco bem 'cheio': um grande (etiqueta borrada que o OCR não leu)
+    ou vários pequenos (foto da carga inteira, cheia de etiquetas)."""
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     branco = ((hsv[..., 1] < 60) & (hsv[..., 2] > 150)).astype(np.uint8) * 255
     branco = cv2.morphologyEx(branco, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
     cs, _ = cv2.findContours(branco, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     total = img.shape[0] * img.shape[1]
+    pequenos = 0
     for c in cs:
         area = cv2.contourArea(c)
-        if area < 0.05 * total:
+        if area < 0.003 * total:
             continue
         (_, _), (w, h), _ = cv2.minAreaRect(c)
         if w * h > 0 and area / (w * h) > 0.8 and 0.3 < min(w, h) / max(w, h):
-            return True
-    return False
+            if area >= 0.05 * total:
+                return True
+            pequenos += 1
+    return pequenos >= 3
 
 
 def parece_etiqueta(texto):
@@ -437,19 +464,22 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=()):
     if empresa == "imile":
         return dict(base, destino="imile", motivo="iMile" + aviso, codigo=codigo, origem=origem)
     if empresa == "jt":
-        if vermelho >= LIMITE_VERMELHO:
+        conta = conta_pela_cor(vermelho, azul)
+        if conta == "vermelho":
             return dict(base, destino="jt-marcelene", motivo="J&T + vermelho" + aviso, codigo=codigo, origem=origem)
-        if azul >= LIMITE_AZUL:
+        if conta == "azul":
             return dict(base, destino="jt-reinaldo", motivo="J&T + azul" + aviso, codigo=codigo, origem=origem)
-        return dict(base, destino="jt", motivo="J&T, conta não identificada" + aviso, codigo=codigo, origem=origem)
+        duvida = " (tem vermelho e azul, confira a caneta)" if conta == "os dois" else ""
+        return dict(base, destino="jt", motivo="J&T, conta não identificada" + duvida + aviso, codigo=codigo, origem=origem)
 
     # Caneta só azul = J&T Reinaldo (nas etiquetas da iMile a anotação é sempre vermelha)
     # (só se o texto da foto parece mesmo de etiqueta; senão uma parede/céu azul viraria "J&T")
-    if azul >= LIMITE_AZUL and vermelho < LIMITE_VERMELHO and parece_etiqueta(texto):
+    if conta_pela_cor(vermelho, azul) == "azul" and parece_etiqueta(texto):
         return dict(base, destino="jt-reinaldo", motivo="J&T pela caneta azul — código não lido, digite à mão",
                     codigo="", origem="")
     # sem código, sem palavras de etiqueta E sem um retângulo branco de etiqueta: fachada/local
-    if TEM_OCR and not codigos and texto and not parece_etiqueta(texto) and not tem_retangulo_de_etiqueta(img):
+    if (TEM_OCR and not codigos and texto and not parece_etiqueta(texto) and not tem_retangulo_de_etiqueta(img)
+            and not tem_codigo_de_barras(img)):
         return dict(base, destino="fachada", motivo="sem etiqueta — provável foto da fachada/local",
                     codigo="", origem="")
     if vermelho >= LIMITE_VERMELHO:
@@ -537,8 +567,10 @@ class Leitor:
             # a cópia separada foi apagada (pela pessoa ou pelo botão "Ler de novo" do painel): lê de novo
             if not os.path.exists(os.path.join(pasta_pessoa, r["destino"], r.get("salvo_como", f))):
                 return True
-            # tenta de novo o que não foi bem lido numa versão antiga do robô
-            return r.get("versao", 1) < VERSAO and (r["destino"] == "conferir" or not r.get("codigo"))
+            # tenta de novo o que não foi bem lido (ou pode ter ido para a pasta errada) numa versão antiga do robô
+            # (o que a pessoa corrigiu à mão no painel fica no painel.json e continua valendo)
+            return r.get("versao", 1) < VERSAO and (
+                r["destino"] in ("conferir", "fachada", "jt-marcelene", "jt-reinaldo") or not r.get("codigo"))
 
         return [f for f in sorted(os.listdir(entrada)) if f.lower().endswith(".jpg") and precisa_ler(f)]
 
