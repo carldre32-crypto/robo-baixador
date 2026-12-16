@@ -145,6 +145,7 @@
     <span class="atalho">/</span>
   </div>
   <div class="progresso"><span id="resumo"></span><div class="barra"><i id="barra" style="width:0"></i></div></div>
+  <button class="controle" id="relerTodas" title="Pede pro robô analisar de novo todas as fotos deste dia">🔄 Ler todas de novo</button>
   <button class="controle tema" id="tema" title="Modo claro / escuro">🌙</button>
 </header>
 
@@ -279,6 +280,7 @@ async function carregarDias() {
   const r = await (await fetch("/api/dias")).json();
   const dias = r.dias.includes(r.hoje) ? r.dias : [r.hoje, ...r.dias];
   $("dia").innerHTML = dias.map(d => `<option value="${d}">${d.split("-").reverse().join("/")}${d === r.hoje ? " (hoje)" : ""}</option>`).join("");
+  est.hoje = r.hoje;
   est.dia = est.dia || r.hoje;
   $("dia").value = est.dia;
 }
@@ -583,7 +585,7 @@ document.addEventListener("click", e => {
 
 // ===================== Cliques e teclado =====================
 document.addEventListener("click", async e => {
-  const t = e.target.closest("[data-aba],[data-conta],[data-id],#baixar,#copiar,#ant,#prox,#girar,#reler,#fotoGrande,#mSalvar,#tema");
+  const t = e.target.closest("[data-aba],[data-conta],[data-id],#baixar,#copiar,#ant,#prox,#girar,#reler,#relerTodas,#fotoGrande,#mSalvar,#tema");
   if (!t) return;
   if (t.id === "tema") { tema = tema === "escuro" ? "claro" : "escuro"; aplicarTema(tema); try { localStorage.setItem("painel-tema", tema); } catch (e) {} return; }
   if (t.dataset.aba) { est.aba = t.dataset.aba; est.sel = null; lembrar(); desenhar(); }
@@ -598,6 +600,14 @@ document.addEventListener("click", async e => {
     try {
       await fetch("/api/reler", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dia: est.dia, pessoa: i.pessoa, arquivo: i.arquivo }) });
       aviso("🔄 O robô vai ler esta foto de novo em até 15 s");
+    } catch (e) { aviso("⚠️ Painel desligado?"); }
+  }
+  else if (t.id === "relerTodas") {
+    if (est.dia !== est.hoje) { aviso("O robô só lê as fotos de hoje. Escolha o dia de hoje."); return; }
+    if (!confirm("Ler de novo TODAS as fotos de hoje? As correções feitas à mão continuam valendo.")) return;
+    try {
+      const r = await (await fetch("/api/reler", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dia: est.dia, todas: true }) })).json();
+      aviso(r.ok ? `🔄 O robô vai ler ${r.fotos} fotos de novo (pode levar alguns minutos)` : "⚠️ Não deu: " + r.erro);
     } catch (e) { aviso("⚠️ Painel desligado?"); }
   }
   else if (t.id === "girar") { est.giro = (est.giro + 90) % 360; aplicarVista(); }

@@ -48,6 +48,23 @@ def dias_disponiveis():
     return sorted((d for d in os.listdir(PASTA_FOTOS) if os.path.isdir(os.path.join(PASTA_FOTOS, d))), reverse=True)
 
 
+def reler_dia(dia):
+    """Apaga as cópias separadas de todas as fotos do dia: o Robô 2 lê todas de novo.
+    As correções feitas à mão (painel.json) continuam valendo."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dia or ""):
+        raise ValueError("dia inválido")
+    pasta_dia = os.path.join(PASTA_FOTOS, dia)
+    total = 0
+    for pessoa in (os.listdir(pasta_dia) if os.path.isdir(pasta_dia) else []):
+        pasta = os.path.join(pasta_dia, pessoa)
+        for nome, r in ler_json(os.path.join(pasta, "leitor.json")).items():
+            copia = os.path.join(pasta, r.get("destino", ""), r.get("salvo_como", nome))
+            if r.get("destino") and os.path.isfile(copia):
+                os.remove(copia)
+                total += 1
+    return total
+
+
 def dados_do_dia(dia):
     itens = []
     pasta_dia = os.path.join(PASTA_FOTOS, dia)
@@ -185,6 +202,8 @@ class Painel(BaseHTTPRequestHandler):
         if self.path == "/api/reler":
             try:
                 d = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if d.get("todas"):
+                    return self.responder(200, {"ok": True, "fotos": reler_dia(d.get("dia", ""))})
                 partes = [d.get("dia", ""), d.get("pessoa", ""), d.get("arquivo", "")]
                 if not all(partes) or any(".." in x or "/" in x or "\\" in x for x in partes):
                     return self.responder(400, {"erro": "pedido inválido"})
