@@ -20,7 +20,7 @@ EMPRESA = {
     "imile": ("imile", ""),
     "conferir": ("conferir", ""),
     "fachada": ("fachada", ""),
-    "carga": ("carga", ""),
+    "carga": ("conferir", ""),
 }
 
 
