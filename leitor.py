@@ -13,6 +13,8 @@ Para ser rápido, lê em DUAS PASSADAS e usa vários núcleos do computador ao m
               e o painel já enche);
   2ª passada: as fotos difíceis (etiqueta torta, amassada, pequena) vão para segundo plano,
               com no máximo LIMITE_SEGUNDOS cada, sem segurar as fotos novas que chegam.
+  3ª passada: o que sobrou sem pasta ou sem código já aparece no painel e, quando não há
+              foto nova, o robô insiste uma por vez, com até LIMITE_INSISTIR segundos.
 
 Uso:  python leitor.py              (fica ligado e separa cada foto nova sozinho)
       python leitor.py 2026-12-05   (processa outro dia uma vez)
@@ -52,12 +54,13 @@ except Exception:
         print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 11  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 12  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
 LIMITE_AZUL = 0.30      # % da etiqueta com tinta azul pra contar como "azul"
 LIMITE_SEGUNDOS = 8     # foto difícil: desiste depois disso e deixa o código para digitar à mão
+LIMITE_INSISTIR = 90    # 3ª passada: tempo que insiste em cada foto que sobrou (0 = desliga)
 NUCLEOS = 4             # quantas fotos difíceis lê ao mesmo tempo (0 = decide sozinho)
 INTERVALO = 5           # de quantos em quantos segundos olha se chegou foto nova
 # =====================
@@ -65,6 +68,7 @@ INTERVALO = 5           # de quantos em quantos segundos olha se chegou foto nov
 # Padrões de código
 RE_JT = re.compile(r"^(888\d{12}|9998\d{11})$")     # J&T: 888... ou 9998... (15 dígitos)
 RE_IMILE = re.compile(r"^(332\d{10}|611\d{10})$")   # iMile: 332... ou 611... (13 dígitos)
+RE_CNBR = re.compile(r"^CNBR\d{11}$")               # J&T: etiquetas AliExpress/Cainiao
 
 
 # Segundo leitor de barras (opcional): pyzbar. Às vezes lê o que o zxing não lê.
@@ -146,8 +150,8 @@ def testar_leitor():
 
 
 def _uteis(codigos):
-    nums = {re.sub(r"\D", "", c) for c in codigos}
-    return {c for c in nums if RE_JT.match(c) or RE_IMILE.match(c)}
+    nums = {c if RE_CNBR.match(c) else re.sub(r"\D", "", c) for c in codigos}
+    return {c for c in nums if RE_JT.match(c) or RE_IMILE.match(c) or RE_CNBR.match(c)}
 
 
 def _nitidez(g):
@@ -282,7 +286,7 @@ def _ocr(v, cfg, prazo):
         return ""
 
 
-def ler_texto(img, prazo=None):
+def ler_texto(img, prazo=None, reforco=False):
     """Lê as letras da etiqueta (só se o Tesseract estiver instalado)."""
     if not TEM_OCR:
         return ""
@@ -315,6 +319,29 @@ def ler_texto(img, prazo=None):
             texto += "\n" + lido
             if codigos_pelo_texto(texto):
                 return texto
+    if not reforco:
+        return texto
+    # reforço (3ª passada): etiqueta inclinada
+    for graus in (-20, -10, 10, 20):
+        lido = _ocr(_girar(g, graus), "--psm 11", prazo)
+        if lido is None:
+            return texto
+        texto += "\n" + lido
+        if empresa_pelo_texto(texto) and codigos_pelo_texto(texto):
+            return texto
+    # foto escura, sombra ou letra fraca, com contraste melhorado
+    claro = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(g)
+    _, pb = cv2.threshold(claro, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    adapt = cv2.adaptiveThreshold(claro, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 41, 12)
+    for base in (claro, pb, adapt):
+        for giro in (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_180):
+            v = base if giro is None else cv2.rotate(base, giro)
+            lido = _ocr(v, "--psm 11", prazo)
+            if lido is None:
+                return texto
+            texto += "\n" + lido
+            if empresa_pelo_texto(texto) and codigos_pelo_texto(texto):
+                return texto
     return texto
 
 
@@ -322,7 +349,8 @@ def empresa_pelo_texto(texto):
     t = texto.lower()
     # Tudo que não é iMile é J&T (Shein, Temu, TikTok, Mercado Livre, Gocase...).
     # "711-00" é a rota impressa em toda etiqueta J&T ("PA 711-00 004").
-    jt = len(re.findall(r"j\s*[&8]\s*t|express|jetsl|jethub|shein|temu|tiktok|gocase|711\s*[-,.]?\s*0\s*0", t))
+    # outras rotas J&T ("PA 014-00"); a "PAA-103" é da iMile e não entra aqui
+    jt = len(re.findall(r"\bpa[\s,.]{1,3}\d{3}\s*-\s*\d\d|j\s*[&8]\s*t|express|jetsl|jtsl|jethub|shein|temu|tiktok|gocase|711\s*[-,.]?\s*0\s*0", t))
     im = len(re.findall(r"i\s*mile|imile\.com|paai|pa4|paa\s*-?\s*103", t))
     if jt > im:
         return "jt"
@@ -338,6 +366,8 @@ def codigos_pelo_texto(texto):
         for c in re.findall(r"\d{13,15}", s):
             if RE_JT.match(c) or RE_IMILE.match(c):
                 achados.add(c)
+        for c in re.findall(r"CNBR([0-9OIL]{11})", re.sub(r"[\s.\-]", "", linha).upper()):
+            achados.add("CNBR" + c.translate(str.maketrans("OIL", "011")))
     return sorted(achados)
 
 
@@ -362,6 +392,10 @@ def cores_da_caneta(img):
     h, s, v = cv2.split(hsv)
     m = mascara_etiqueta(img)
     area = max(m.sum(), 1)
+    # caneta é tinta em cima de PAPEL BRANCO: assim o saco azul-escuro, a mão e o chão não contam
+    lado = max(15, max(img.shape[:2]) // 40) | 1
+    papel = cv2.boxFilter(((s < 70) & (v > 130)).astype(np.float32), -1, (lado, lado)) > 0.35
+    m = m & papel
     vermelho = (((h < 10) | (h > 165)) & (s > 110) & (v > 100) & m).sum() / area * 100
     azul = ((h > 100) & (h < 140) & (s > 70) & (v > 40) & m).sum() / area * 100
     return vermelho, azul
@@ -385,8 +419,16 @@ def tem_codigo_de_barras(img):
     (foto da carga inteira, com várias etiquetas pequenas). Se achar, não é fachada."""
     try:
         g = _redimensionar(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 2000)
-        ok, pontos = cv2.barcode.BarcodeDetector().detect(g)
-        return bool(ok and pontos is not None and len(pontos))
+        detector = cv2.barcode.BarcodeDetector()
+        # foto inteira e depois em 4 pedaços ampliados (etiquetas pequenas no meio da carga)
+        h, w = g.shape[:2]
+        pedacos = [g] + [_redimensionar(g[y:y + h * 6 // 10, x:x + w * 6 // 10], 2000)
+                         for y in (0, h * 4 // 10) for x in (0, w * 4 // 10)]
+        for v in pedacos:
+            ok, pontos = detector.detect(v)
+            if ok and pontos is not None and len(pontos):
+                return True
+        return False
     except Exception:
         return False
 
@@ -414,10 +456,10 @@ def tem_retangulo_de_etiqueta(img):
 
 def parece_etiqueta(texto):
     t = (texto or "").lower()
-    return bool(re.search(r"destinat|remet|receiver|sender|\bcep\b|order|\d{9,}|711", t))
+    return bool(re.search(r"destinat|remet|receiver|sender|\bcep\b|order|\d{9,}|711|\bpa[\s,.]{1,3}\d{3}\s*-", t))
 
 
-def classificar(arquivo, modo="completo", limite=None, ja_lidos=()):
+def classificar(arquivo, modo="completo", limite=None, ja_lidos=(), reforco=False):
     """Decide para onde vai a foto.
     modo "rapido": se não achar um código útil logo, devolve {"pendente": True, ...} para a 2ª passada;
     modo "dificil": tenta os jeitos demorados (e as letras) por no máximo `limite` segundos."""
@@ -432,7 +474,8 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=()):
     if modo == "rapido" and not _uteis(codigos):
         return {"pendente": True, "codigos": sorted(codigos)}
     uteis = _uteis(codigos)
-    jt = sorted(c for c in uteis if RE_JT.match(c))
+    # o número 888/9998 vale mais; o CNBR só quando não há o outro
+    jt = sorted(c for c in uteis if RE_CNBR.match(c)) + sorted(c for c in uteis if RE_JT.match(c))
     imile = sorted(c for c in uteis if RE_IMILE.match(c))
     vermelho, azul = cores_da_caneta(img)
     base = dict(codigos=" | ".join(sorted(codigos)), vermelho=round(vermelho, 2), azul=round(azul, 2))
@@ -445,10 +488,10 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=()):
         empresa, codigo, origem = "imile", imile[0], "barras"
     else:
         # barras não leram: tenta pelas letras da etiqueta
-        texto = ler_texto(img, prazo)
+        texto = ler_texto(img, prazo, reforco)
         if texto:
             pelo_texto = codigos_pelo_texto(texto)
-            jt_t = [c for c in pelo_texto if RE_JT.match(c)]
+            jt_t = [c for c in pelo_texto if RE_JT.match(c)] or [c for c in pelo_texto if RE_CNBR.match(c)]
             im_t = [c for c in pelo_texto if RE_IMILE.match(c)]
             empresa = empresa_pelo_texto(texto) or ("jt" if jt_t else "imile" if im_t else "")
             candidatos = jt_t if empresa == "jt" else im_t if empresa == "imile" else []
@@ -478,7 +521,9 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=()):
         return dict(base, destino="jt-reinaldo", motivo="J&T pela caneta azul — código não lido, digite à mão",
                     codigo="", origem="")
     # sem código, sem palavras de etiqueta E sem um retângulo branco de etiqueta: fachada/local
-    if (TEM_OCR and not codigos and texto and not parece_etiqueta(texto) and not tem_retangulo_de_etiqueta(img)
+    # se o tempo acabou antes de terminar de ler, NÃO chuta fachada: fica em conferir e o robô insiste
+    # tinta azul em papel branco também é sinal de etiqueta: não vai para fachada
+    if (TEM_OCR and not prazo.estourou and conta_pela_cor(vermelho, azul) != "azul" and not codigos and texto and not parece_etiqueta(texto) and not tem_retangulo_de_etiqueta(img)
             and not tem_codigo_de_barras(img)):
         return dict(base, destino="fachada", motivo="sem etiqueta — provável foto da fachada/local",
                     codigo="", origem="")
@@ -510,6 +555,20 @@ def _ler_dificil(arquivo, ja_lidos):
     return classificar(arquivo, "dificil", LIMITE_SEGUNDOS, ja_lidos)
 
 
+def _insistir(arquivo, ja_lidos):
+    return classificar(arquivo, "dificil", LIMITE_INSISTIR, ja_lidos, reforco=True)
+
+
+def _nota(r):
+    """Quanto a foto já foi resolvida: código vale mais que só a pasta."""
+    pasta = {"jt-marcelene": 2, "jt-reinaldo": 2, "imile": 2, "jt": 1}.get(r.get("destino"), 0)
+    return pasta + (4 if r.get("codigo") else 0)
+
+
+def _falta_insistir(r):
+    return not r.get("insistiu") and (r["destino"] in ("conferir", "fachada", "jt") or not r.get("codigo"))
+
+
 def _quantos_nucleos():
     total = os.cpu_count() or 2
     if NUCLEOS:
@@ -532,21 +591,24 @@ class Leitor:
 
     def __init__(self):
         self.nucleos = _quantos_nucleos()
+        self.pessoas = []
         self._abrir()
 
     def _abrir(self):
         self.rapido = ProcessPoolExecutor(self.nucleos, initializer=_preparar_ajudante)
         self.dificil = ProcessPoolExecutor(self.nucleos, initializer=_preparar_ajudante)
         self.na_fila = {}  # (pasta_pessoa, nome) -> leitura demorada em andamento
+        self.fundo = ProcessPoolExecutor(1, initializer=_preparar_ajudante)  # 3ª passada: 1 núcleo só
+        self.insistindo = None  # (pasta_pessoa, nome, leitura em andamento)
 
     def _reabrir(self):
         print("⚠️  um ajudante parou de repente; reiniciando a leitura das fotos difíceis")
-        for pool in (self.rapido, self.dificil):
+        for pool in (self.rapido, self.dificil, self.fundo):
             pool.shutdown(wait=False, cancel_futures=True)
         self._abrir()
 
     def fechar(self):
-        for pool in (self.rapido, self.dificil):
+        for pool in (self.rapido, self.dificil, self.fundo):
             pool.shutdown(wait=False, cancel_futures=True)
 
     # ---------- uma pasta de pessoa
@@ -597,6 +659,10 @@ class Leitor:
         feitos[nome] = dict(r, arquivo=nome, salvo_como=novo_nome, versao=VERSAO)
         icone = "✅" if r["destino"] != "conferir" and r["codigo"] else "🟡" if r["destino"] != "conferir" else "❓"
         print(f"  {icone} {nome} -> {r['destino']:13} {r['codigo']:16} ({r['motivo']})")
+        self._salvar(pasta_pessoa, feitos)
+
+    def _salvar(self, pasta_pessoa, feitos):
+        arq_feitos = os.path.join(pasta_pessoa, "leitor.json")
         temp = arq_feitos + ".tmp"
         with open(temp, "w", encoding="utf-8") as f:
             json.dump(feitos, f, ensure_ascii=False, indent=2)
@@ -611,6 +677,59 @@ class Leitor:
             for nome in sorted(feitos):
                 r = feitos[nome]
                 w.writerow([nome, r["destino"], r["codigo"], r.get("origem", ""), r["motivo"], r["vermelho"], r["azul"], r["codigos"]])
+
+    # ---------- 3ª passada: insiste no que sobrou, sem atrapalhar as fotos novas
+    def insistir(self):
+        if not LIMITE_INSISTIR:
+            return
+        if self.insistindo:
+            pp, nome, fut = self.insistindo
+            if not fut.done():
+                return
+            self.insistindo = None
+            try:
+                self._aplicar_insistencia(pp, nome, fut.result())
+            except BrokenProcessPool:
+                self._reabrir()
+                return
+            except Exception as e:
+                print(f"⚠️  não consegui insistir em {nome}: {e}")
+                self._aplicar_insistencia(pp, nome, None)
+        if self.na_fila:
+            return  # primeiro as fotos que ainda não apareceram no painel
+        fila = []
+        for pp in self.pessoas:
+            marcas = _ler_json(os.path.join(pp, "painel.json"))
+            for nome, r in _ler_json(os.path.join(pp, "leitor.json")).items():
+                m = marcas.get(nome, {})
+                if m.get("baixado") or m.get("destino") or m.get("codigo"):
+                    continue  # você já resolveu essa à mão
+                if _falta_insistir(r) and os.path.exists(os.path.join(pp, "entrada", nome)):
+                    # primeiro as de "conferir", as fachadas por último; entre iguais, a mais nova
+                    ordem = {"conferir": 2, "fachada": 0}.get(r["destino"], 1)
+                    fila.append((ordem, nome, pp, r))
+        if fila:
+            _, nome, pp, r = max(fila, key=lambda x: x[:2])
+            lidos = [c.strip() for c in str(r.get("codigos", "")).split("|") if c.strip()]
+            caminho = os.path.join(pp, "entrada", nome)
+            self.insistindo = (pp, nome, self.fundo.submit(_insistir, caminho, lidos))
+
+    def _aplicar_insistencia(self, pasta_pessoa, nome, novo):
+        """Só troca de pasta se o resultado novo for melhor que o antigo."""
+        arq_feitos = os.path.join(pasta_pessoa, "leitor.json")
+        feitos = _ler_json(arq_feitos)
+        antigo = feitos.get(nome)
+        if not antigo or not os.path.exists(os.path.join(pasta_pessoa, antigo["destino"], antigo.get("salvo_como", nome))):
+            return  # pediram para ler de novo nesse meio tempo
+        m = _ler_json(os.path.join(pasta_pessoa, "painel.json")).get(nome, {})
+        if m.get("baixado") or m.get("destino") or m.get("codigo"):
+            return
+        if novo and (_nota(novo) > _nota(antigo) or
+                     (_nota(novo) == _nota(antigo) and {novo["destino"], antigo["destino"]} == {"conferir", "fachada"})):
+            self._guardar(pasta_pessoa, nome, dict(novo, insistiu=True))
+        else:
+            antigo["insistiu"] = True
+            self._salvar(pasta_pessoa, feitos)
 
     # ---------- uma volta
     def passada_rapida(self, pastas_pessoas):
@@ -675,8 +794,10 @@ class Leitor:
             return False
         pessoas = [os.path.join(pasta_dia, p) for p in sorted(os.listdir(pasta_dia))
                    if os.path.isdir(os.path.join(pasta_dia, p))]
+        self.pessoas = pessoas
         self.passada_rapida(pessoas)
         self.recolher_dificeis()
+        self.insistir()
         return True
 
 
@@ -700,6 +821,8 @@ def main():
     leitor = Leitor()
     print(f"🤖 Leitor ligado. Olha as fotos novas a cada {INTERVALO} segundos, lendo {leitor.nucleos} ao mesmo tempo.")
     print(f"   Foto difícil: no máximo {LIMITE_SEGUNDOS} s; se não achar, fica para digitar à mão.")
+    if LIMITE_INSISTIR:
+        print(f"   Depois, sem foto nova, insiste no que sobrou (até {LIMITE_INSISTIR} s por foto).")
     print("   Para parar, aperte Ctrl + C.")
     try:
         while True:
@@ -711,6 +834,7 @@ def main():
             fim = time.monotonic() + INTERVALO
             while time.monotonic() < fim:
                 leitor.recolher_dificeis()
+                leitor.insistir()
                 time.sleep(0.5)
     except KeyboardInterrupt:
         pass

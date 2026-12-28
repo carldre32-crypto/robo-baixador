@@ -23,7 +23,7 @@ EMPRESA = {
 }
 
 
-CODIGO_PACOTE = re.compile(r"^(888\d{12}|9998\d{11}|332\d{10}|611\d{10})$")
+CODIGO_PACOTE = re.compile(r"^(888\d{12}|9998\d{11}|332\d{10}|611\d{10}|CNBR\d{11})$")
 
 
 def ler_json(caminho):
