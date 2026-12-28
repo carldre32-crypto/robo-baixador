@@ -24,6 +24,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import cv2
 import numpy as np
+import comparar
 
 # Só a janela principal escreve os avisos (os ajudantes em paralelo ficam quietos)
 _PRINCIPAL = __name__ == "__main__"
@@ -54,7 +55,7 @@ except Exception:
         print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 14  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 15  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -502,8 +503,29 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=(), reforco=Fals
     prazo_barras = prazo.antes(limite * 0.6) if (modo == "dificil" and limite and TEM_OCR) else prazo
     codigos = ler_codigos(img, modo, prazo_barras, ja_lidos)
     if modo == "rapido" and not _uteis(codigos):
+        # fachada e carga já saem aqui, sem gastar tempo procurando código
+        try:
+            tipo = comparar.parecida_com(img)
+        except Exception:
+            tipo = ""
+        if tipo in ("fachada", "carga"):
+            return dict(destino=tipo, motivo=f"parecida com os exemplos de {tipo}", codigo="", origem="",
+                        codigos=" | ".join(sorted(codigos)), vermelho=0, azul=0)
         return {"pendente": True, "codigos": sorted(codigos)}
     uteis = _uteis(codigos)
+    # compara com as fotos de exemplo (fachada / carga / encomenda)
+    try:
+        parecida = comparar.parecida_com(img)
+    except Exception as e:
+        _avisar_erro("comparação com exemplos", e)
+        parecida = ""
+    # carga: várias etiquetas na mesma foto, então um código só não vale por ela
+    if parecida == "carga" and len(uteis) != 1:
+        return dict(destino="carga", motivo="parecida com os exemplos de carga", codigo="", origem="",
+                    codigos=" | ".join(sorted(codigos)), vermelho=0, azul=0)
+    if parecida == "fachada" and not uteis:
+        return dict(destino="fachada", motivo="parecida com os exemplos de fachada", codigo="", origem="",
+                    codigos=" | ".join(sorted(codigos)), vermelho=0, azul=0)
     # o número 888/9998 vale mais; o CNBR só quando não há o outro
     jt = sorted(c for c in uteis if RE_CNBR.match(c)) + sorted(c for c in uteis if RE_JT.match(c))
     imile = sorted(c for c in uteis if RE_IMILE.match(c))
@@ -547,7 +569,8 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=(), reforco=Fals
 
     # sem código, sem barras, sem retângulo de etiqueta e sem texto impresso: fachada/local.
     # Vale mesmo que o tempo tenha acabado (numa fachada o robô gasta o tempo todo procurando texto)
-    if (not codigos and not re.search(r"destinat|remet|receiver|sender|pedido|devolu", texto.lower())
+    # se os exemplos dizem que é encomenda, nunca vai para fachada
+    if (parecida != "encomenda" and not codigos and not re.search(r"destinat|remet|receiver|sender|pedido|devolu", texto.lower())
             and not tem_retangulo_de_etiqueta(img) and not tem_codigo_de_barras(img) and not tem_texto_impresso(img)):
         return dict(base, destino="fachada", motivo="sem etiqueta — provável foto da fachada/local",
                     codigo="", origem="")
@@ -595,6 +618,8 @@ def _nota(r):
 
 
 def _falta_insistir(r):
+    if r["destino"] == "carga" or r.get("motivo", "").startswith("parecida com"):
+        return False
     return not r.get("insistiu") and (r["destino"] in ("conferir", "fachada", "jt") or not r.get("codigo"))
 
 
@@ -847,6 +872,10 @@ def main():
         return
     testar_leitor()
     print("✅ Leitura de texto (Tesseract) ligada" if TEM_OCR else "ℹ️  Leitura de texto desligada")
+    n = comparar.quantos()
+    print("🖼️  Exemplos para comparar: " + ", ".join(f"{n[t]} de {t}" for t in comparar.TIPOS))
+    if sum(v >= comparar.MINIMO for v in n.values()) < 2:
+        print(f"   (precisa de pelo menos {comparar.MINIMO} fotos em 2 tipos para começar a comparar)")
     leitor = Leitor()
     print(f"🤖 Leitor ligado. Olha as fotos novas a cada {INTERVALO} segundos, lendo {leitor.nucleos} ao mesmo tempo.")
     print(f"   Foto difícil: no máximo {LIMITE_SEGUNDOS} s; se não achar, fica para digitar à mão.")
