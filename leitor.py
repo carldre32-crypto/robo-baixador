@@ -54,7 +54,7 @@ except Exception:
         print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 13  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 14  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -420,6 +420,12 @@ def tem_codigo_de_barras(img):
     (foto da carga inteira, com várias etiquetas pequenas). Se achar, não é fachada."""
     try:
         g = _redimensionar(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 2000)
+        def tem_preto(v, quadro):
+            # código de barras de verdade tem barra escura; azulejo e grade clara não contam
+            m = np.zeros(v.shape, np.uint8)
+            cv2.fillConvexPoly(m, quadro.astype(np.int32), 1)
+            return bool(m.any()) and (v[m > 0] < 100).mean() > 0.05
+
         detector = cv2.barcode.BarcodeDetector()
         # foto inteira e depois em 4 pedaços ampliados (etiquetas pequenas no meio da carga)
         h, w = g.shape[:2]
@@ -427,7 +433,7 @@ def tem_codigo_de_barras(img):
                          for y in (0, h * 4 // 10) for x in (0, w * 4 // 10)]
         for v in pedacos:
             ok, pontos = detector.detect(v)
-            if ok and pontos is not None and len(pontos):
+            if ok and pontos is not None and any(tem_preto(v, q) for q in pontos):
                 return True
         return False
     except Exception:
@@ -445,8 +451,8 @@ def tem_retangulo_de_etiqueta(img):
     pequenos = 0
     for c in cs:
         area = cv2.contourArea(c)
-        if area < 0.003 * total:
-            continue
+        if area < 0.003 * total or area > 0.8 * total:
+            continue  # pontinho, ou branco na foto quase toda (parede/azulejo, não etiqueta)
         (_, _), (w, h), _ = cv2.minAreaRect(c)
         if w * h > 0 and area / (w * h) > 0.8 and 0.3 < min(w, h) / max(w, h):
             if area >= 0.05 * total:
