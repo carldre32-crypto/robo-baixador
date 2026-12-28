@@ -54,12 +54,13 @@ except Exception:
         print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 12  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 13  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
 LIMITE_AZUL = 0.30      # % da etiqueta com tinta azul pra contar como "azul"
 LIMITE_SEGUNDOS = 8     # foto difícil: desiste depois disso e deixa o código para digitar à mão
+LIMITE_LETRAS = 18      # menos letras em fileira que isso (e sem código nem etiqueta) = fachada
 LIMITE_INSISTIR = 90    # 3ª passada: tempo que insiste em cada foto que sobrou (0 = desliga)
 NUCLEOS = 4             # quantas fotos difíceis lê ao mesmo tempo (0 = decide sozinho)
 INTERVALO = 5           # de quantos em quantos segundos olha se chegou foto nova
@@ -459,6 +460,29 @@ def parece_etiqueta(texto):
     return bool(re.search(r"destinat|remet|receiver|sender|\bcep\b|order|\d{9,}|711|\bpa[\s,.]{1,3}\d{3}\s*-", t))
 
 
+def tem_texto_impresso(img):
+    """Etiqueta tem muitas letras pequenas em fileira sobre papel branco; fachada quase não tem.
+    Não usa o OCR: leva uma fração de segundo e não depende do tempo que sobrou."""
+    peq = _redimensionar(img, 1600)
+    hsv = cv2.cvtColor(peq, cv2.COLOR_BGR2HSV)
+    papel = cv2.boxFilter(((hsv[..., 1] < 70) & (hsv[..., 2] > 130)).astype(np.float32), -1, (31, 31)) > 0.55
+    tinta = cv2.adaptiveThreshold(cv2.cvtColor(peq, cv2.COLOR_BGR2GRAY), 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                  cv2.THRESH_BINARY_INV, 31, 12)
+    tinta[~papel] = 0
+    _, _, caixas, centros = cv2.connectedComponentsWithStats(tinta)
+    letras = [(cx, cy, h) for (_, _, w, h, a), (cx, cy) in zip(caixas[1:], centros[1:])
+              if 5 <= h <= 28 and 2 <= w <= 30 and a >= 8]
+    if not letras:
+        return False
+    p = np.array(letras)
+    em_fileira = 0
+    for x, y, h in p:
+        vizinhas = ((np.abs(p[:, 1] - y) < h * 0.35) & (np.abs(p[:, 0] - x) < h * 4)
+                    & (np.abs(p[:, 2] - h) < h * 0.3))
+        em_fileira += vizinhas.sum() >= 5
+    return bool(em_fileira >= LIMITE_LETRAS)
+
+
 def classificar(arquivo, modo="completo", limite=None, ja_lidos=(), reforco=False):
     """Decide para onde vai a foto.
     modo "rapido": se não achar um código útil logo, devolve {"pendente": True, ...} para a 2ª passada;
@@ -515,17 +539,16 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=(), reforco=Fals
         duvida = " (tem vermelho e azul, confira a caneta)" if conta == "os dois" else ""
         return dict(base, destino="jt", motivo="J&T, conta não identificada" + duvida + aviso, codigo=codigo, origem=origem)
 
+    # sem código, sem barras, sem retângulo de etiqueta e sem texto impresso: fachada/local.
+    # Vale mesmo que o tempo tenha acabado (numa fachada o robô gasta o tempo todo procurando texto)
+    if (not codigos and not re.search(r"destinat|remet|receiver|sender|pedido|devolu", texto.lower())
+            and not tem_retangulo_de_etiqueta(img) and not tem_codigo_de_barras(img) and not tem_texto_impresso(img)):
+        return dict(base, destino="fachada", motivo="sem etiqueta — provável foto da fachada/local",
+                    codigo="", origem="")
     # Caneta só azul = J&T Reinaldo (nas etiquetas da iMile a anotação é sempre vermelha)
     # (só se o texto da foto parece mesmo de etiqueta; senão uma parede/céu azul viraria "J&T")
     if conta_pela_cor(vermelho, azul) == "azul" and parece_etiqueta(texto):
         return dict(base, destino="jt-reinaldo", motivo="J&T pela caneta azul — código não lido, digite à mão",
-                    codigo="", origem="")
-    # sem código, sem palavras de etiqueta E sem um retângulo branco de etiqueta: fachada/local
-    # se o tempo acabou antes de terminar de ler, NÃO chuta fachada: fica em conferir e o robô insiste
-    # tinta azul em papel branco também é sinal de etiqueta: não vai para fachada
-    if (TEM_OCR and not prazo.estourou and conta_pela_cor(vermelho, azul) != "azul" and not codigos and texto and not parece_etiqueta(texto) and not tem_retangulo_de_etiqueta(img)
-            and not tem_codigo_de_barras(img)):
-        return dict(base, destino="fachada", motivo="sem etiqueta — provável foto da fachada/local",
                     codigo="", origem="")
     if vermelho >= LIMITE_VERMELHO:
         dica = "tem vermelho: iMile ou J&T Marcelene"
