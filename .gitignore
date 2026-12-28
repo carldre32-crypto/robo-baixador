@@ -11,3 +11,7 @@ __pycache__/
 tesseract/
 conversas.json
 package-lock.json
+
+# fotos de exemplo (têm nome, endereço e rosto): ficam só no PC
+exemplos/
+exemplo/
