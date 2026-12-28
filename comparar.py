@@ -1,6 +1,6 @@
 """
 COMPARA cada foto com os exemplos que você separou, na pasta do robô:
-  exemplos/fachada     exemplos/carga     exemplos/encomenda
+  exemplos/fachada     exemplos/carga (fotos dos pacotes; "encomenda" é a mesma coisa)
 (também vale "exemplo", nomes no plural e subpastas como carga/imile). Usa o modelo MobileNetV2
 (modelo/mobilenetv2.onnx), roda no próprio PC, sem internet.
 """
@@ -10,7 +10,7 @@ import numpy as np
 
 PASTA = os.path.dirname(os.path.abspath(__file__))
 MODELO = os.path.join(PASTA, "modelo", "mobilenetv2.onnx")
-TIPOS = ("fachada", "carga", "encomenda")
+TIPOS = ("fachada", "encomenda")
 MINIMO = 5       # exemplos de cada tipo para o tipo valer
 VIZINHOS = 7     # quantos exemplos mais parecidos votam
 CERTEZA = 0.70   # parte dos votos para decidir (menos que isso = dúvida)
@@ -45,10 +45,9 @@ def _vetor(img):
 def _tipo(nomes):
     """Descobre o tipo pelo nome das pastas. Ex.: carga/imile, "carga j&t", encomenda, imile."""
     junto = " ".join(nomes).lower()
-    for tipo in ("carga", "fachada"):
-        if tipo in junto:
-            return tipo
-    if any(p in junto for p in ("encomenda", "pacote", "etiqueta", "imile", "j&t", "jt")):
+    if "fachada" in junto:
+        return "fachada"
+    if any(p in junto for p in ("carga", "encomenda", "pacote", "etiqueta", "imile", "j&t", "jt")):
         return "encomenda"
     return ""
 
@@ -95,7 +94,7 @@ def quantos():
 
 
 def parecida_com(img):
-    """"fachada", "carga", "encomenda" ou "" (sem exemplos suficientes ou em dúvida)."""
+    """"fachada", "encomenda" ou "" (sem exemplos suficientes ou em dúvida)."""
     if not os.path.exists(MODELO):
         return ""
     tipos, vetores = _exemplos()

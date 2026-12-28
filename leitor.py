@@ -55,7 +55,7 @@ except Exception:
         print("ℹ️  Leitura de texto desligada (Tesseract não instalado). O robô usa só o código de barras.")
 
 PASTA_FOTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos")
-VERSAO = 15  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
+VERSAO = 16  # fotos que caíram em "conferir" numa versão antiga são lidas de novo
 
 # ====== AJUSTES ======
 LIMITE_VERMELHO = 0.30  # % da etiqueta com tinta vermelha pra contar como "vermelho"
@@ -503,26 +503,22 @@ def classificar(arquivo, modo="completo", limite=None, ja_lidos=(), reforco=Fals
     prazo_barras = prazo.antes(limite * 0.6) if (modo == "dificil" and limite and TEM_OCR) else prazo
     codigos = ler_codigos(img, modo, prazo_barras, ja_lidos)
     if modo == "rapido" and not _uteis(codigos):
-        # fachada e carga já saem aqui, sem gastar tempo procurando código
+        # fachada já sai aqui, sem gastar tempo procurando código
         try:
             tipo = comparar.parecida_com(img)
         except Exception:
             tipo = ""
-        if tipo in ("fachada", "carga"):
-            return dict(destino=tipo, motivo=f"parecida com os exemplos de {tipo}", codigo="", origem="",
+        if tipo == "fachada":
+            return dict(destino=tipo, motivo="parecida com os exemplos de fachada", codigo="", origem="",
                         codigos=" | ".join(sorted(codigos)), vermelho=0, azul=0)
         return {"pendente": True, "codigos": sorted(codigos)}
     uteis = _uteis(codigos)
-    # compara com as fotos de exemplo (fachada / carga / encomenda)
+    # compara com as fotos de exemplo (fachada / pacote)
     try:
         parecida = comparar.parecida_com(img)
     except Exception as e:
         _avisar_erro("comparação com exemplos", e)
         parecida = ""
-    # carga: várias etiquetas na mesma foto, então um código só não vale por ela
-    if parecida == "carga" and len(uteis) != 1:
-        return dict(destino="carga", motivo="parecida com os exemplos de carga", codigo="", origem="",
-                    codigos=" | ".join(sorted(codigos)), vermelho=0, azul=0)
     if parecida == "fachada" and not uteis:
         return dict(destino="fachada", motivo="parecida com os exemplos de fachada", codigo="", origem="",
                     codigos=" | ".join(sorted(codigos)), vermelho=0, azul=0)
@@ -618,7 +614,7 @@ def _nota(r):
 
 
 def _falta_insistir(r):
-    if r["destino"] == "carga" or r.get("motivo", "").startswith("parecida com"):
+    if r.get("motivo", "").startswith("parecida com"):
         return False
     return not r.get("insistiu") and (r["destino"] in ("conferir", "fachada", "jt") or not r.get("codigo"))
 
@@ -873,9 +869,9 @@ def main():
     testar_leitor()
     print("✅ Leitura de texto (Tesseract) ligada" if TEM_OCR else "ℹ️  Leitura de texto desligada")
     n = comparar.quantos()
-    print("🖼️  Exemplos para comparar: " + ", ".join(f"{n[t]} de {t}" for t in comparar.TIPOS))
+    print(f"🖼️  Exemplos para comparar: {n['fachada']} de fachada, {n['encomenda']} de carga/encomenda")
     if sum(v >= comparar.MINIMO for v in n.values()) < 2:
-        print(f"   (precisa de pelo menos {comparar.MINIMO} fotos em 2 tipos para começar a comparar)")
+        print(f"   (precisa de pelo menos {comparar.MINIMO} fotos de cada para começar a comparar)")
     leitor = Leitor()
     print(f"🤖 Leitor ligado. Olha as fotos novas a cada {INTERVALO} segundos, lendo {leitor.nucleos} ao mesmo tempo.")
     print(f"   Foto difícil: no máximo {LIMITE_SEGUNDOS} s; se não achar, fica para digitar à mão.")
